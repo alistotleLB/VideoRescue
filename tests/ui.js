@@ -1,9 +1,10 @@
 'use strict';
-/* UI checks against the real app (VideoRescue.exe in this folder), run quietly: the window is see-through, click-through and
+/* UI checks against the real app, run quietly: the window is see-through, click-through and
    never takes focus (main.js QUIET), and it is driven through Chrome's debugging port. Each check starts its own copy of the
    app with a throw-away profile, so your settings, right-click menu and clipboard are never touched.
 
-     node tests/ui.js                    all checks
+     node tests/ui.js --built            all checks, on the freshly built app (release/win-unpacked; `npm run dist` first)
+     node tests/ui.js                    all checks, on the loose working copy (VideoRescue.exe in this folder)
      node tests/ui.js --only cancel      checks whose name contains "cancel"
      node tests/ui.js --shots <folder>   where screenshots go (default: %TEMP%\videorescue-tests\ui-shots)   */
 const { spawn } = require('child_process');
@@ -14,7 +15,12 @@ const path = require('path');
 const fx = require('./fixtures');
 
 const ROOT = path.join(__dirname, '..');
-const EXE = path.join(ROOT, 'VideoRescue.exe');
+const BUILT = process.argv.includes('--built');
+const EXE = BUILT ? path.join(ROOT, 'release', 'win-unpacked', 'VideoRescue.exe') : path.join(ROOT, 'VideoRescue.exe');
+/* The app honours its test switches only in a development copy: one with tests/ui.js next to the exe. The built folder gets that
+   marker for the length of the run and loses it afterwards, so it can never end up inside an installer. */
+const MARKER = path.join(path.dirname(EXE), 'tests', 'ui.js');
+const markBuilt = on => { if (!BUILT) return; try { if (on) { fs.mkdirSync(path.dirname(MARKER), { recursive: true }); fs.writeFileSync(MARKER, '// test marker, see tests/ui.js\n'); } else fs.rmSync(path.dirname(MARKER), { recursive: true, force: true }); } catch (_) { /* */ } };
 const VERSION = require(path.join(ROOT, 'resources', 'app', 'package.json')).version;
 const arg = n => { const i = process.argv.indexOf('--' + n); return i > 0 ? process.argv[i + 1] : null; };
 const ONLY = arg('only');
@@ -34,7 +40,7 @@ async function launch(o = {}) {
   const args = [`--user-data-dir=${ud}`, `--remote-debugging-port=${port}`];
   if (o.scale) args.push(`--force-device-scale-factor=${o.scale}`);
   const env = { ...process.env, VR_AUTOTEST: '1', VR_HOLD: '1', VR_THEME: o.theme || 'dark', VR_WIN_W: String(o.w || 1280), VR_WIN_H: String(o.h || 860), ...(o.env || {}) };
-  const proc = spawn(EXE, args, { env, stdio: 'ignore', windowsHide: true });
+  const proc = spawn(o.exe || EXE, args, { env, stdio: 'ignore', windowsHide: true });
   pids.push(proc.pid);
   let ws;
   for (let i = 0; i < 120 && !ws; i++) {
@@ -420,6 +426,7 @@ check('about-and-updates', async t => {
   t.ok(/Created by Ali Chehade Farhat/.test(text), 'credit line is there');
   t.ok(/Version 9\.9\.9 is available/.test(text) && await a.ev(visible('#updGet')) && await a.ev(visible('#updNotes')), 'an available update is offered with "See what’s new" and "Get the update"');
   t.ok(await a.ev(visible('#aboutRepo')) && await a.ev(visible('#aboutTour')) && await a.ev(visible('#aboutNews')), 'GitHub page, tour and what’s new are reachable');
+  t.ok(/This portable copy doesn’t update itself/.test(text) && !(await a.ev(visible('#updRestart'))), 'the portable copy says it doesn’t update itself and offers no restart');
   await a.shot('29-about-update-available');
   await a.ev(`document.getElementById('updNotes').click()`); await sleep(250);
   t.ok(/What’s new in VideoRescue 9\.9\.9/.test(await a.text()) && /Batch repair/.test(await a.text()), 'the update’s notes are shown before updating');
@@ -431,6 +438,39 @@ check('about-and-updates', async t => {
   t.ok(/Update checks start with the first public release/.test(await b.text()) && !(await b.ev(visible('#aboutRepoRow'))) && await b.ev(`document.getElementById('updCheck').disabled`), 'before the first release it says so, and shows no dead link');
   await b.shot('30-about');
   b.close();
+  // nothing newer: says so, and still says this copy doesn't update itself
+  fs.writeFileSync(feed, JSON.stringify({ tag_name: 'v' + VERSION, body: '' }));
+  const c = await launch({ env: { VR_REPO: 'https://github.com/example/videorescue', VR_UPDATE_FEED: feed } }); t.app2 = c;
+  await c.ev(`document.getElementById('helpBtn').click()`);
+  await c.waitFor(`/up to date/.test(document.getElementById('updStatus').textContent)`, 9000, '"up to date"');
+  t.ok(/VideoRescue is up to date\. This portable copy doesn’t update itself/.test(await c.text()) && !(await c.ev(visible('#updPill'))), 'up to date: says so, with no update notice');
+});
+
+check('self-update', async t => {
+  const feed = path.join(fx.DIR, 'ui-update-feed-installed.json');
+  fs.writeFileSync(feed, JSON.stringify({ tag_name: 'v9.9.9', body: '## What’s new\n\n- **Faster checks:** big files are checked in half the time.\n- Batch repair: drop several videos at once.\n\n## Download\n\n- VideoRescue-Setup.exe' }));
+  const a = await launch({ env: { VR_REPO: 'https://github.com/example/videorescue', VR_UPDATE_FEED: feed, VR_UPDATE_KIND: 'installed' } }); t.app = a;
+  await a.ev(`document.getElementById('helpBtn').click()`);
+  await a.waitFor(`/Downloading version 9\\.9\\.9… \\d+%/.test(document.getElementById('updStatus').textContent)`, 9000, 'the download to show its progress');
+  t.ok(await a.ev(`document.getElementById('updCheck').disabled`) && !(await a.ev(visible('#updRestart'))), 'while downloading: no second check, no restart yet');
+  await a.waitFor(visible('#updRestart'), 6000, '"Restart to update"');
+  const text = await a.text();
+  t.ok(/Version 9\.9\.9 is ready\. Restart VideoRescue to finish updating\./.test(text), 'says the update is ready');
+  t.ok(await a.ev(visible('#updNotes')) && !(await a.ev(visible('#updGet'))) && !(await a.ev(visible('#updCheck'))), '"See what’s new" sits next to "Restart to update"');
+  t.ok(await a.ev(visible('#updPill')) && /Update ready/.test(await a.ev(`document.getElementById('updPill').textContent`)), 'the title bar says an update is ready');
+  t.ok(!/portable/.test(text), 'an installed copy never calls itself portable');
+  await a.shot('36-about-update-ready');
+  await a.ev(`document.getElementById('updNotes').click()`); await sleep(250);
+  const news = await a.ev(`[...document.querySelectorAll('#newsList li')].map(li => li.textContent).join(' | ')`);
+  t.ok(/What’s new in VideoRescue 9\.9\.9/.test(await a.text()) && news === 'Faster checks: big files are checked in half the time. | Batch repair: drop several videos at once.', 'the update’s notes are shown before updating, without the download list: ' + news);
+  await a.ev(`document.getElementById('newsOk').click()`); await sleep(200);
+  // a repair is running: restarting waits
+  await a.ev(`state.busy = true; vr.setBusy(true); document.getElementById('updRestart').click()`); await sleep(300);
+  t.ok(await a.ev(visible('#askModal')) && /still working/.test(await a.text()) && a.proc.exitCode === null, 'while a repair runs, "Restart to update" explains and does not close the app');
+  await a.ev(`document.getElementById('askOk').click(); state.busy = false; vr.setBusy(false)`); await sleep(300);
+  const exited = new Promise(r => a.proc.once('exit', () => r(true)));
+  await a.ev(`document.getElementById('updRestart').click()`).catch(() => {});
+  t.ok(await Promise.race([exited, sleep(9000).then(() => false)]), '"Restart to update" closes the app to install');
 });
 
 // Contrast of every visible piece of text against what is behind it (WCAG AA: 4.5, or 3 for large text).
@@ -485,8 +525,9 @@ check('close-while-working', async t => {
 });
 
 // ---------------------------------------------------------------- runner
-(async () => {
-  if (!fs.existsSync(EXE)) { console.error('VideoRescue.exe not found next to tests/'); process.exit(2); }
+async function main() {
+  if (!fs.existsSync(EXE)) { console.error(BUILT ? 'No built app in release/win-unpacked. Run "npm run dist" first.' : 'VideoRescue.exe not found next to tests/'); process.exit(2); }
+  markBuilt(true);
   fx.build();
   const fgLog = path.join(fx.DIR, 'ui-foreground.log'); fs.writeFileSync(fgLog, '');
   const ps = `Add-Type 'using System;using System.Runtime.InteropServices;public class FG{[DllImport("user32.dll")]public static extern IntPtr GetForegroundWindow();[DllImport("user32.dll")]public static extern uint GetWindowThreadProcessId(IntPtr h,out uint p);}';while($true){$p=0;[void][FG]::GetWindowThreadProcessId([FG]::GetForegroundWindow(),[ref]$p);Add-Content -Path '${fgLog}' -Value $p;Start-Sleep -Milliseconds 200}`;
@@ -504,11 +545,13 @@ check('close-while-working', async t => {
   const queue = todo.slice();
   const worker = async () => { while (queue.length) await runOne(queue.shift()); };
   await Promise.all([worker(), worker(), worker()]);
-  await sleep(300); watcher.kill();
+  await sleep(300); watcher.kill(); markBuilt(false);
   const seen = new Set(fs.readFileSync(fgLog, 'utf8').split(/\r?\n/).filter(Boolean).map(Number));
   const front = pids.filter(p => seen.has(p));
   if (front.length) { failed++; console.log('FAIL  quiet: a test window came to the front (' + front.join(', ') + ')'); } else console.log(`ok    quiet: no test window came to the front (${seen.size ? 'watched' : 'not watched'})`);
   try { fs.rmSync(path.join(fx.DIR, 'ui-profiles'), { recursive: true, force: true }); fs.rmSync(path.join(fx.DIR, 'run'), { recursive: true, force: true }); } catch (_) { /* in use; next run clears it */ }
-  console.log(`\n${todo.length - Math.min(failed, todo.length)} of ${todo.length} UI checks passed${failed ? ', ' + failed + ' failed' : ''}. Screenshots: ${SHOTS}`);
+  console.log(`\n${todo.length - Math.min(failed, todo.length)} of ${todo.length} UI checks passed${failed ? ', ' + failed + ' failed' : ''} on ${BUILT ? 'the built app' : 'the loose working copy'}. Screenshots: ${SHOTS}`);
   process.exit(failed ? 1 : 0);
-})();
+}
+// tools/readme-shots.cjs borrows launch() to drive the app the same quiet way
+if (require.main === module) main(); else module.exports = { launch, markBuilt, EXE, BUILT, sleep, pids };

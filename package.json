@@ -1,0 +1,79 @@
+{
+  "name": "videorescue-workspace",
+  "private": true,
+  "description": "Build, test and release scripts for VideoRescue. The app itself, and its version number, live in resources/app.",
+  "scripts": {
+    "postinstall": "npm install --prefix resources/app --omit=dev --no-audit --no-fund",
+    "start": "electron resources/app",
+    "dist": "node scripts/build.cjs",
+    "test": "node tests/run.js && node tests/ui.js --built",
+    "test:engine": "node tests/run.js",
+    "test:ui": "node tests/ui.js --built",
+    "installer-art": "node tools/installer-art.cjs",
+    "release": "node scripts/publish.cjs"
+  },
+  "devDependencies": {
+    "electron": "38.8.6",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "com.alichehade.videorescue",
+    "productName": "VideoRescue",
+    "copyright": "Copyright © 2026 Ali Chehade Farhat",
+    "directories": {
+      "app": "resources/app",
+      "output": "release",
+      "buildResources": "build"
+    },
+    "extraResources": [
+      {
+        "from": "resources/ffmpeg",
+        "to": "ffmpeg"
+      }
+    ],
+    "win": {
+      "icon": "build/icon.png",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "VideoRescue",
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "VideoRescue-Setup.exe",
+      "include": "build/installer.nsh",
+      "installerSidebar": "build/installerSidebar.bmp",
+      "uninstallerSidebar": "build/uninstallerSidebar.bmp",
+      "installerHeader": "build/installerHeader.bmp"
+    },
+    "portable": {
+      "artifactName": "VideoRescue-Portable.exe",
+      "unpackDirName": true
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "alistotleLB",
+        "repo": "VideoRescue",
+        "releaseType": "release"
+      }
+    ]
+  }
+}

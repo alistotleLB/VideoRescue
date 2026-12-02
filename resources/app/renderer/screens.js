@@ -15,8 +15,6 @@ function changelogItems(text, version) {
   }
   return out;
 }
-/** Release notes from GitHub: the bullet lines, at most five. */
-const noteItems = body => String(body || '').split(/\r?\n/).map(l => (/^\s*[-*]\s+(.*)$/.exec(l) || [])[1]).filter(Boolean).slice(0, 5);
 function showNews(title, items, link) {
   $('newsTitle').textContent = title;
   $('newsList').innerHTML = items.length
@@ -28,27 +26,40 @@ function showNews(title, items, link) {
 }
 const showWhatsNew = () => showNews(`What’s new in VideoRescue ${state.app.version}`, changelogItems(state.app.changelog, state.app.version));
 
-// ------------------------------------------------------------- updates (visible: status, check button, what's new, get it)
-const upd = { state: 'idle', info: null };
+// ------------------------------------------------------------- updates (visible: status, check button, what's new, restart or get it)
+/* The state comes from updater.js in the main process. An installed copy downloads by itself and offers "Restart to update";
+   the portable copy only says a new version exists and opens the download page. */
+let upd = { state: 'idle', kind: 'portable' };
 function renderUpdate() {
-  const s = upd.state, i = upd.info || {};
+  const s = upd.state, self = upd.kind === 'installed', v = upd.version;
+  const noSelf = ' This portable copy doesn’t update itself';
   $('updStatus').textContent = s === 'unset' ? 'Update checks start with the first public release.'
     : s === 'checking' ? 'Checking for updates…'
-    : s === 'latest' ? 'VideoRescue is up to date.'
-    : s === 'available' ? `Version ${i.version} is available. VideoRescue doesn’t install updates by itself: “Get the update” opens the download page.`
-    : s === 'error' ? 'Couldn’t check for updates. Check your internet connection and try again.'
-    : 'Not checked yet.';
-  $('updCheck').disabled = s === 'unset' || s === 'checking';
-  $('updNotes').classList.toggle('hidden', s !== 'available');
+    : s === 'latest' ? 'VideoRescue is up to date.' + (self ? '' : noSelf + ': new versions are announced here.')
+    : s === 'available' ? `Version ${v} is available.${noSelf}: “Get the update” opens the download page.`
+    : s === 'downloading' ? `Downloading version ${v}… ${upd.percent || 0}%`
+    : s === 'ready' ? `Version ${v} is ready. Restart VideoRescue to finish updating.`
+    : s === 'error' ? (v ? `Couldn’t download version ${v}.` : 'Couldn’t check for updates.') + ' Check your internet connection and try again.'
+    : 'Not checked yet.' + (self ? '' : noSelf + '.');
+  const found = s === 'available' || s === 'ready';
+  $('updCheck').disabled = s === 'unset' || s === 'checking' || s === 'downloading';
+  $('updCheck').classList.toggle('hidden', s === 'ready');
+  $('updNotes').classList.toggle('hidden', !found);
   $('updGet').classList.toggle('hidden', s !== 'available');
-  $('updPill').classList.toggle('hidden', s !== 'available');
-  if (s === 'available') $('updPill').title = `Version ${i.version} is available`;
+  $('updRestart').classList.toggle('hidden', s !== 'ready');
+  $('updPill').classList.toggle('hidden', !found);
+  $('updPill').textContent = s === 'ready' ? 'Update ready' : 'Update available';
+  $('updPill').title = s === 'ready' ? `Version ${v} is ready to install` : found ? `Version ${v} is available` : '';
 }
+function setUpdate(s) { if (s && s.state) { upd = s; renderUpdate(); } }
 async function checkUpdates() {
-  if (!state.app.repo) { upd.state = 'unset'; renderUpdate(); return; }
-  upd.state = 'checking'; renderUpdate();
-  try { const r = await vr.checkUpdates(); upd.state = r.state; upd.info = r; } catch (_) { upd.state = 'error'; }
-  renderUpdate();
+  if (upd.state === 'unset') return;
+  try { setUpdate(await vr.checkUpdates()); } catch (_) { setUpdate({ ...upd, state: 'error' }); }
+}
+/** Restarting stops whatever is running, so it waits for the person to finish first. */
+async function restartToUpdate() {
+  if (state.busy) { await ask({ title: 'VideoRescue is still working', text: 'Let it finish, or cancel it, then press “Restart to update” again. The update also installs by itself the next time you close VideoRescue.', ok: 'OK' }); return; }
+  vr.restartToUpdate();
 }
 
 // ------------------------------------------------------------- About
@@ -127,8 +138,10 @@ function initScreens() {
   $('aboutTour').onclick = replayTour;
   $('aboutRepo').onclick = () => vr.openExternal(state.app.repo);
   $('updCheck').onclick = checkUpdates;
-  $('updNotes').onclick = () => showNews(`What’s new in VideoRescue ${upd.info.version}`, noteItems(upd.info.notes), upd.info.url);
-  $('updGet').onclick = () => vr.openExternal(upd.info.url);
+  $('updNotes').onclick = () => showNews(`What’s new in VideoRescue ${upd.version}`, upd.notes || [], upd.url);
+  $('updGet').onclick = () => vr.openExternal(upd.url);
+  $('updRestart').onclick = restartToUpdate;
+  vr.onUpdate(setUpdate);
   $('updPill').onclick = showAbout;
   $('newsOk').onclick = () => closeModal('newsModal');
   $('tourNext').onclick = () => { if (tour.i >= tour.steps.length - 1) endTour(); else { tour.i++; placeTour(); } };
@@ -160,7 +173,8 @@ function initScreens() {
 /** Once the app's details are known: tour on a fresh install, What's new the first time a new version opens — never both. */
 function startScreens() {
   const a = state.app;
-  if (a.skipIntro) { upd.state = 'unset'; renderUpdate(); return; }
+  vr.updateState().then(setUpdate, () => {});                 // main checks by itself shortly after start, and tells us
+  if (a.skipIntro) return;
   if (a.firstRun) {
     vr.setSettings({ lastSeenVersion: a.version });
     if (SET.tourDone === false) {
@@ -171,5 +185,4 @@ function startScreens() {
     vr.setSettings({ lastSeenVersion: a.version });
     if (!topModal()) showWhatsNew();
   }
-  if (a.repo) setTimeout(checkUpdates, 2500); else { upd.state = 'unset'; renderUpdate(); }
 }

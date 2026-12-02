@@ -1,0 +1,55 @@
+<!doctype html>
+<!-- Installer artwork. tools/installer-art.cjs renders #sidebar and #header to BMP.
+     Same look as the app: near-black surface, the app icon, and the damage strip (grey band, red striped holes)
+     shown before and after a repair. Drawn at twice the size NSIS shows it. -->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; background: #0d1014; }
+  body { font-family: 'Segoe UI Variable Display', 'Segoe UI', sans-serif; color: #e6edf3; }
+  .art { position: relative; overflow: hidden; background: #0d1014; }
+  #sidebar { width: 328px; height: 628px; }
+  .icon { position: absolute; left: 36px; top: 48px; width: 104px; height: 104px; }
+  .name { position: absolute; left: 36px; top: 172px; font-size: 38px; font-weight: 600; letter-spacing: -.4px; }
+  .tag { position: absolute; left: 37px; top: 228px; color: #9aa7b6; font-size: 19px; line-height: 1.4; width: 260px; }
+  .cap { position: absolute; left: 36px; color: #9aa7b6; font-size: 17px; }
+  .strip { position: absolute; left: 36px; right: 0; height: 30px; background: #3d4a5c; border-radius: 8px 0 0 8px; overflow: hidden; }
+  .hole { position: absolute; top: 0; bottom: 0; background: #f87171 repeating-linear-gradient(135deg, transparent 0 7px, rgba(0, 0, 0, .35) 7px 14px); }
+  .line { position: absolute; left: 36px; right: 0; height: 1px; background: #232a35; }
+  .ok { position: absolute; left: 36px; width: 12px; height: 12px; border-radius: 50%; background: #34d399; }
+  .okt { position: absolute; left: 58px; color: #e6edf3; font-size: 17px; }
+
+  #header { width: 300px; height: 114px; margin-top: 20px; }
+  #header .strip { left: 96px; top: 42px; }
+  #header .icon { left: 24px; top: 33px; width: 48px; height: 48px; }
+</style>
+</head>
+<body>
+<div id="sidebar" class="art">
+  <img class="icon" src="../build/icon.png" alt="">
+  <div class="name">VideoRescue</div>
+  <div class="tag">Repairs videos<br>that won’t play.</div>
+
+  <div class="line" style="top: 356px"></div>
+  <div class="cap" style="top: 384px">Damaged</div>
+  <div class="strip" style="top: 418px">
+    <div class="hole" style="left: 52px; width: 38px"></div>
+    <div class="hole" style="left: 148px; width: 22px"></div>
+    <div class="hole" style="left: 222px; width: 70px"></div>
+  </div>
+  <div class="cap" style="top: 478px">Repaired</div>
+  <div class="strip" style="top: 512px"></div>
+  <div class="ok" style="top: 572px"></div>
+  <div class="okt" style="top: 562px">Plays from start to end</div>
+</div>
+
+<div id="header" class="art">
+  <img class="icon" src="../build/icon.png" alt="">
+  <div class="strip">
+    <div class="hole" style="left: 40px; width: 26px"></div>
+    <div class="hole" style="left: 112px; width: 16px"></div>
+  </div>
+</div>
+</body>
+</html>

@@ -30,5 +30,8 @@ contextBridge.exposeInMainWorld('vr', {
   onConfirmClose: fn => ipcRenderer.on('confirm-close', () => fn()),
   closeConfirmed: () => ipcRenderer.send('close-confirmed'),
   checkUpdates: () => ipcRenderer.invoke('check-updates'),
+  updateState: () => ipcRenderer.invoke('update-state'),
+  onUpdate: fn => ipcRenderer.on('update-state', (_e, s) => fn(s)),
+  restartToUpdate: () => ipcRenderer.send('restart-to-update'),
   openExternal: url => ipcRenderer.invoke('open-external', url),
 });

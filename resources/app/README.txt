@@ -1,8 +1,8 @@
 VideoRescue 3.2.0 — repairs damaged and unfinished video files
 ==============================================================
 
-Install with VideoRescue-Setup-3.1.0.exe (per-user, no admin rights; optional desktop shortcut and
-right-click menu), or unzip the portable version anywhere and run "VideoRescue.exe". Drop a damaged video on the window (or click "Choose file…"),
+Install with VideoRescue-Setup.exe (per-user, no admin rights; it keeps itself up to date), or keep
+VideoRescue-Portable.exe anywhere and run it (no installation; it doesn't update itself). Drop a damaged video on the window (or click "Choose file…"),
 review the diagnosis, then press "Repair video". The repaired copy is written next to
 the original as "<name>.repaired.mkv" — the damaged file is never modified.
 
@@ -12,7 +12,8 @@ New in 3.2.0 (clearer, calmer window)
   • Plain words: technical terms are gone from the main screen; the details are one click away.
   • Less disk space: a repair asks only for the room the repaired copy really needs, not the size of the damaged file.
   • Light and dark: VideoRescue follows your Windows colour mode.
-  • Help and about (the ? button, or F1): a short tour, “What’s new”, and a check for updates.
+  • Help and about (the ? button, or F1): a short tour, “What’s new”, and updates that install themselves
+    (new versions download in the background; “Restart to update” installs them).
   • Shortcuts: Ctrl+O choose a file, Ctrl+Enter repair or play, Ctrl+, settings, F1 help.
 
 New in 3.1.1 (safety fixes)
@@ -44,7 +45,7 @@ New in 3.0
     rebuilt automatically for x265 encodes (block sizes, bit depth, SAO, AMP, transform depths …).
   • Plain-language summary of what happened and what you'll get, with technical details folded away.
   • Taskbar progress, a notification when a long repair finishes, right-click "Repair with VideoRescue"
-    (Settings, or ticked in the installer), and your options/window size are remembered.
+    (in Settings), and your options/window size are remembered.
 
 What it repairs
   • MKV / WebM (deep rebuild): destroyed headers, zero-filled holes from unfinished

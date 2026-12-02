@@ -5,10 +5,13 @@ const { app, BrowserWindow, ipcMain, dialog, shell, utilityProcess, nativeTheme,
 const { execFile } = require('child_process');
 const path = require('path');
 const fs = require('fs');
+const { setUpUpdates } = require('./updater');
 
 let win = null;
 const APP_ID = 'com.alichehade.videorescue';
 const VIDEO_EXTS = ['.mkv', '.mp4', '.mov', '.m4v', '.avi', '.ts', '.m2ts', '.mts', '.webm', '.flv', '.mpg', '.mpeg', '.fdmdownload', '.part', '.crdownload'];
+/** This program's own file. The portable exe unpacks itself to a temporary folder on every start, so menus and shortcuts must point at the file the person actually has. */
+const EXE = process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
 let pendingOpen = null;
 let busy = false, closing = false, pageGone = false;          // a repair/analysis is running; window close was confirmed
 const knownPaths = new Set();               // files the page may open / show (videos it was given, repair outputs)
@@ -40,7 +43,7 @@ function saveSettings() { try { fs.mkdirSync(path.dirname(SETTINGS_FILE()), { re
 function reg(args) { return new Promise(res => execFile('reg', args, { windowsHide: true }, err => res(!err))); }
 async function setContextMenu(on) {
   if (process.platform !== 'win32') return { ok: false, reason: 'Windows only' };
-  const exe = process.execPath;
+  const exe = EXE;
   let ok = true;
   for (const ext of VIDEO_EXTS) {
     const key = `HKCU\\Software\\Classes\\SystemFileAssociations\\${ext}\\shell\\VideoRescue`;
@@ -64,14 +67,18 @@ function ensureShortcut() {
   if (process.platform !== 'win32') return;
   try {
     const lnk = path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'VideoRescue.lnk');
-    const opts = { target: process.execPath, appUserModelId: APP_ID, description: 'Repair corrupted video files', icon: process.execPath, iconIndex: 0 };
+    if (fs.existsSync(lnk)) {                            // another copy's shortcut (say, the installed one) is left alone
+      let cur = null; try { cur = shell.readShortcutLink(lnk); } catch (_) { /* unreadable: replace it */ }
+      if (cur && cur.target && cur.target.toLowerCase() !== EXE.toLowerCase() && fs.existsSync(cur.target)) return;
+    }
+    const opts = { target: EXE, appUserModelId: APP_ID, description: 'Repair damaged video files', icon: EXE, iconIndex: 0 };
     shell.writeShortcutLink(lnk, fs.existsSync(lnk) ? 'update' : 'create', opts);
   } catch (_) { /* */ }
 }
 function fileFromArgv(argv) {
   for (const a of argv.slice(1).reverse()) {
     if (!a || a.startsWith('-')) continue;
-    try { if (fs.statSync(a).isFile() && path.resolve(a) !== path.resolve(process.execPath)) return path.resolve(a); } catch (_) { /* */ }
+    try { if (fs.statSync(a).isFile() && path.resolve(a) !== path.resolve(process.execPath) && path.resolve(a) !== path.resolve(EXE)) return path.resolve(a); } catch (_) { /* */ }
   }
   return null;
 }
@@ -89,6 +96,7 @@ function ffmpegPath() {
   const candidates = [
     path.join(process.resourcesPath || '', 'ffmpeg', exe),
     path.join(__dirname, 'ffmpeg', exe),
+    path.join(__dirname, '..', 'ffmpeg', exe),          // run from source (npm start): resources/ffmpeg next to resources/app
   ];
   return candidates.find(p => { try { return fs.statSync(p).isFile(); } catch (_) { return false; } }) || '';
 }
@@ -229,34 +237,17 @@ ipcMain.handle('show-in-folder', (_e, p) => { if (isKnown(p)) shell.showItemInFo
 ipcMain.handle('open-path', (_e, p) => (isKnown(p) ? shell.openPath(p) : 'Not a file VideoRescue worked on'));
 /** The app's GitHub page, from package.json "repository" ("owner/name" or a github.com URL); '' until the repo exists. */
 function repoUrl() {
-  if (QUIET && process.env.VR_REPO) return process.env.VR_REPO;
+  if (QUIET) return process.env.VR_REPO || '';        // test runs never look at the real GitHub page
   let r = ''; try { r = require('./package.json').repository || ''; } catch (_) { /* */ }
   if (r && typeof r === 'object') r = r.url || '';
   const m = /(?:github\.com[/:])?([\w.-]+\/[\w.-]+?)(?:\.git)?$/.exec(String(r).trim());
   return m ? 'https://github.com/' + m[1] : '';
 }
-const newer = (a, b) => { const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); } return false; };
 ipcMain.handle('app-info', () => {
   let ff = ffmpegPath() ? 'bundled' : null;
   if (!ff) { try { if (require('child_process').spawnSync('ffmpeg', ['-version'], { windowsHide: true }).status === 0) ff = 'from PATH'; } catch (_) { /* */ } }
   let changelog = ''; try { changelog = fs.readFileSync(path.join(__dirname, 'CHANGELOG.md'), 'utf8'); } catch (_) { /* */ }
   return { version: app.getVersion(), ffmpeg: ff, changelog, firstRun, repo: repoUrl(), skipIntro: QUIET && !process.env.VR_HOLD };
-});
-/** Looks at the latest GitHub release. Nothing is downloaded or installed; the page offers "Get the update", which opens the release page. */
-ipcMain.handle('check-updates', async () => {
-  const repo = repoUrl(); if (!repo) return { state: 'unset' };
-  try {
-    let rel;
-    if (QUIET && process.env.VR_UPDATE_FEED) rel = JSON.parse(fs.readFileSync(process.env.VR_UPDATE_FEED, 'utf8'));     // tests: no network
-    else {
-      const res = await net.fetch('https://api.github.com/repos/' + repo.replace('https://github.com/', '') + '/releases/latest', { headers: { 'User-Agent': 'VideoRescue', Accept: 'application/vnd.github+json' } });
-      if (!res.ok) return { state: res.status === 404 ? 'latest' : 'error' };     // 404: no release published yet
-      rel = await res.json();
-    }
-    const version = String(rel.tag_name || '').replace(/^v/, '');
-    if (!/^\d+\.\d+\.\d+/.test(version)) return { state: 'error' };
-    return newer(version, app.getVersion()) ? { state: 'available', version, notes: String(rel.body || ''), url: repo + '/releases/latest' } : { state: 'latest' };
-  } catch (_) { return { state: 'error' }; }
 });
 /** Only the app's own GitHub pages are ever opened in the browser. */
 ipcMain.handle('open-external', (_e, url) => { const repo = repoUrl(); if (repo && typeof url === 'string' && (url === repo || url.startsWith(repo + '/'))) shell.openExternal(url); });
@@ -269,14 +260,19 @@ if (primary) app.whenReady().then(() => {
   loadSettings();
   pendingOpen = fileFromArgv(process.argv);
   startWorker(); createWindow();
+  setUpUpdates({ app, ipcMain, net, getWin: () => win, repoUrl, quiet: QUIET, isBusy: () => busy });
   if (settings.notify && !QUIET) ensureShortcut();
   // portable copy MOVED (old exe gone)? keep the right-click entry pointing at this exe.
   // If the old copy still exists, this is just a second copy (or a test build) — leave the menu alone.
-  if (!QUIET && settings.contextMenu && settings.contextMenuExe && settings.contextMenuExe !== process.execPath && !fs.existsSync(settings.contextMenuExe)) setContextMenu(true);
+  if (!QUIET && settings.contextMenu && settings.contextMenuExe && settings.contextMenuExe !== EXE && !fs.existsSync(settings.contextMenuExe)) setContextMenu(true);
+  // switched on for this very copy, but the entries are gone (it was uninstalled and installed again): put them back
+  if (process.platform === 'win32' && !QUIET && settings.contextMenu && settings.contextMenuExe === EXE) {
+    execFile('reg', ['query', 'HKCU\\Software\\Classes\\SystemFileAssociations\\.mkv\\shell\\VideoRescue\\command'], { windowsHide: true }, err => { if (err) setContextMenu(true); });
+  }
   // installed with the right-click option? reflect it in Settings
   if (process.platform === 'win32' && !settings.contextMenu && !QUIET) {
     execFile('reg', ['query', 'HKCU\\Software\\Classes\\SystemFileAssociations\\.mkv\\shell\\VideoRescue\\command'], { windowsHide: true }, (err, out) => {
-      if (!err && out && out.toLowerCase().includes(process.execPath.toLowerCase())) { settings.contextMenu = true; settings.contextMenuExe = process.execPath; saveSettings(); }
+      if (!err && out && out.toLowerCase().includes(EXE.toLowerCase())) { settings.contextMenu = true; settings.contextMenuExe = EXE; saveSettings(); }
     });
   }
 });

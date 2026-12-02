@@ -6,7 +6,9 @@ Keep this file current in the same commit as the code. PROJECT.md says where the
 
 | Where | What it does |
 |---|---|
-| `resources/app/main.js` | Electron main process: the window, settings file, Windows file pickers, right-click menu, taskbar, update check. |
+| `resources/app/main.js` | Electron main process: the window, settings file, Windows file pickers, right-click menu, taskbar. |
+| `resources/app/updater.js` | Updates: one state object, pushed to the page. An installed copy downloads with electron-updater and offers "Restart to update"; a portable copy only looks at the latest GitHub release. |
+| `resources/app/package.json` | The app's manifest. The one place the version number lives; `repository` is the GitHub page the app links to and updates from. |
 | `resources/app/preload.js` | The only bridge between the page and the main process (`window.vr`). The page runs sandboxed. |
 | `resources/app/engine/*` | The repair engine, run in a separate process (`worker.js`, messages through `dispatch.js`). No interface code. |
 | `resources/app/renderer/index.html` | The one window: first screen, file screen, side panel, all dialogs. |
@@ -14,10 +16,14 @@ Keep this file current in the same commit as the code. PROJECT.md says where the
 | `resources/app/renderer/screens.js` | About, What's new, the first-run tour, update status, the "still working" question on close. Loaded before `app.js`; nothing runs until `app.js` calls `initScreens()` and `startScreens()`. |
 | `resources/app/renderer/styles.css` | One stylesheet. Tokens at the top (colours, sizes, radius), dark by default, light under `prefers-color-scheme: light`. |
 | `resources/app/CHANGELOG.md` | The one source for "What's new" (the newest section is shown in the app). |
+| `package.json` (root) | Build settings (electron-builder) and the scripts: `npm start`, `npm run dist`, `npm test`, `npm run release`. No version here. |
+| `build/` | Installer look: `installer.nsh` (pages, colours, words), the icon and the artwork. |
+| `scripts/build.cjs`, `scripts/publish.cjs` | Build into `release/` and check the result; publish a GitHub release. |
+| `tools/` | `installer-art.*` (draws the installer pictures), `installer-check.ps1` (clicks through an installer on a hidden desktop), `readme-shots.cjs` (README screenshots). |
 | `tests/run.js` | 27 engine tests. |
-| `tests/ui.js` | UI checks against the real `VideoRescue.exe`, run quietly. |
+| `tests/ui.js` | UI checks against the real app, run quietly. `--built` uses `release/win-unpacked`. |
 
-The app code is loose files inside the packaged Electron folder, so editing `resources/app` changes this build directly. There is no build step in this folder yet.
+The app code is plain JavaScript in `resources/app`; there is no bundler. `npm run dist` packs it (as `app.asar`) with Electron 38 and the bundled FFmpeg into `release/`: the installer, the portable exe and `win-unpacked`. How to build, test and release: [DEVELOPING.md](DEVELOPING.md).
 
 ## Screen states (app.js)
 
@@ -40,12 +46,15 @@ The app code is loose files inside the packaged Electron folder, so editing `res
 - **The right panel follows Ali's mockup** (`docs/ui-audit/panel-mockup.webp`). Its rules are the last block of `styles.css`. Order: title, Progress with status dot (`setProgLine(text, tone)`), Repair mode + Output file, Recovery options, Advanced, main button pinned to the bottom. After a repair (`body.is-done`) the buttons move up under the status.
 - **Colour roles:** accent (teal) only for actions and selection; green, amber, red only for status; red in the damage strip is also striped. Text sizes are 12, 13, 14, 16, 20 and weights 400 and 600. Add nothing outside the tokens.
 - **Tour and What's new:** the tour shows only on a fresh install (no settings file), in two halves (`tourDone`, `tourFileDone`). What's new shows once when `lastSeenVersion` differs from the running version, never on a fresh install.
-- **Updates:** `repository` in `package.json` turns the update check on. Until it is set, About says so and shows no GitHub link. The check only reads the latest GitHub release; nothing is downloaded or installed by the app yet.
+- **Updates:** all of it is in `updater.js`; the page only draws the state it is sent (`setUpdate()` in `screens.js`). The installed copy (it has `resources/app-update.yml` and is not the portable exe) checks on start and every six hours, downloads in the background, and installs on "Restart to update" or when the app is next closed. The portable exe and loose copies only say that a new version exists and open the download page; they say that they don't update themselves. "Restart to update" is refused while a repair runs. Release notes shown before updating are the first list of the GitHub release's notes, so keep "What's new" as the first list there.
+- **The portable exe unpacks itself to a temporary folder on every start.** Anything that must outlive the run (right-click menu, Start-menu shortcut) uses `EXE` in `main.js` (`PORTABLE_EXECUTABLE_FILE`), never `process.execPath`.
+- **Release file names carry no version** (`VideoRescue-Setup.exe`, `VideoRescue-Portable.exe`), so the README's download button never goes stale. Don't rename them: installed copies look for the installer by that name.
+- **Uninstalling** removes the right-click entries only if they point at the installed copy (`customUnInstall` in `build/installer.nsh`), and never during an update.
 - **Settings file:** only add fields. Unknown fields from a newer version are kept.
 
 ## Testing quietly
 
-- `node tests/run.js` (engine), `node tests/ui.js` (interface). One check: `node tests/ui.js --only cancel`. Screenshots: `--shots <folder>`.
+- `npm test` runs the engine tests and then the interface checks on the built app. By hand: `node tests/run.js` (engine), `node tests/ui.js --built` (interface, on `release/win-unpacked`; without `--built`, on a loose copy next to `tests/`). One check: `--only cancel`. Screenshots: `--shots <folder>`.
 - UI checks start the real app with `VR_AUTOTEST=1 VR_HOLD=1`: the window is see-through, click-through, unfocusable and shown without focus (`QUIET` in `main.js`). Each check gets a throw-away profile (`--user-data-dir`), so the real settings, right-click menu and clipboard are untouched. The run ends by confirming no test window ever came to the front.
-- Test-only switches, honoured only in quiet runs: `VR_HOLD` (don't run the built-in screenshot script), `VR_THEME=light|dark`, `VR_REPO`, `VR_UPDATE_FEED` (a local file instead of GitHub), `VR_WIN_W` / `VR_WIN_H`.
-- Tests never click "Copy", "Get the update" or "Open the GitHub page".
+- Test-only switches, honoured only in quiet runs: `VR_HOLD` (don't run the built-in screenshot script), `VR_THEME=light|dark`, `VR_REPO` (without it a quiet run has no GitHub page and never touches the network), `VR_UPDATE_FEED` (a local file instead of GitHub), `VR_UPDATE_KIND=installed` (play a download through to "ready"), `VR_WIN_W` / `VR_WIN_H`.
+- Tests never click "Copy", "Get the update" or "Open the GitHub page". In a quiet run "Restart to update" only closes the app.

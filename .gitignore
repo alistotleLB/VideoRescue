@@ -1,4 +1,4 @@
-# Electron runtime files (not source) and large binaries
+# Electron runtime files of the loose working copy in this folder (not source) and large binaries
 /*.dll
 /*.pak
 /*.bin
@@ -9,3 +9,14 @@
 /locales/
 /version
 /resources/ffmpeg/*.exe
+
+# Installed packages and build output
+node_modules/
+/release/
+/release-test/
+
+# Logs and clutter
+*.log
+Thumbs.db
+desktop.ini
+.claude/settings.local.json
