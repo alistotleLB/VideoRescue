@@ -6,13 +6,13 @@ Read this before doing anything. Claude updates it at the end of every session.
 A Windows desktop app that repairs damaged or unfinished video files (MKV rebuild, lost-index MP4/MOV, salvage of other containers) without touching the original unless asked.
 
 ## Current state            (rewritten every session, 15 lines max)
-Works:   v3.2.0 builds with one command (`npm run dist`) into a branded installer that updates itself (VideoRescue-Setup.exe) and a one-file portable version (VideoRescue-Portable.exe). About shows the update status, "See what's new" and "Restart to update"; the portable copy says it doesn't update itself. On GitHub: https://github.com/alistotleLB/VideoRescue (public) with README, screenshots, licence. Everything from before still stands (22 audit findings, Ali's follow-ups, right panel).
+Works:   3.2.0 RELEASED 2026-12-02 (https://github.com/alistotleLB/VideoRescue/releases/tag/v3.2.0). v3.2.0 builds with one command (`npm run dist`) into a branded installer that updates itself (VideoRescue-Setup.exe) and a one-file portable version (VideoRescue-Portable.exe). About shows the update status, "See what's new" and "Restart to update"; the portable copy says it doesn't update itself. On GitHub: https://github.com/alistotleLB/VideoRescue (public) with README, screenshots, licence. Everything from before still stands (22 audit findings, Ali's follow-ups, right panel).
          Checked on the final build, all quietly: engine 27/27, interface 24/24 on the built app, portable exe 9/9, install + self-update end to end 14/14 (an old test copy installed on a hidden desktop found, downloaded and installed 3.2.0, then was removed).
 Broken:  nothing known.
 Not done: code signing (Windows shows "Windows protected your PC"); the time-based "repair strip" redesign; older feature list (batch queue, full-file check, video-only MP4 rebuild, report export, Electron upgrade from 38).
-Next:    see Handoff (the first release, then Ali's checklist C3).
+Next:    Ali runs checklist C3 (install from the README button). The next version starts in a fresh session.
 Not yet tried by Ali: everything in 3.1.1 and 3.2.0, the installer, the portable exe, updating.
-Waiting on Ali: the go-ahead for the first public release (if not given yet); checklist C3; whether he wants the redesign.
+Waiting on Ali: checklist C3; whether he wants the redesign.
 
 ## Ali's goals              (his exact words, dated; never reworded)
 "Please go over this project, and asess it from the grounds up. 1- predict any potential problems 2- propose enhancements, features. 3- Propose debugs." - Ali, 2026-11-22
@@ -20,7 +20,7 @@ Waiting on Ali: the go-ahead for the first public release (if not given yet); ch
 "I want to prepare this product for public release via github and as a windows app. Use the below prompt to audit the UI, and use the devibify skill to make the design more original." - Ali, 2026-12-02
 "apply all. Use helpers where benefitial." - Ali, 2026-12-02
 "Package VideoRescue as a windows app, and add it to github." - Ali, 2026-12-02
-Claude's reading (2026-12-02): a build that makes the installer and the portable exe, self-updating, the branded installer, a public GitHub repository with the README; publishing the first release is asked separately.
+Claude's reading (2026-12-02): a build that makes the installer and the portable exe, self-updating, the branded installer, a public GitHub repository with the README; publishing the first release is asked separately (asked the same day: "Publish now").
 Claude's reading (2026-12-02): "apply all" = all 22 numbered findings of UI-AUDIT.md, within the current look. The optional redesign (audit section 5) was not a finding and was not started.
 Claude's reading (2026-11-22): fix every bug in sections A (A1–A12 + smaller ones) and the interface problems in section D; features (C) and the redesign direction are proposals, not fixes.
 
@@ -160,7 +160,7 @@ Storage: test files in %TEMP%\videorescue-tests and the session scratchpad.
 
 | N-006 | 2026-12-02 | "I still need to improve the right panel .. it's too messy and disorienting.. Use the attached mockup for design reference .." (mockup image of the panel) | done 2026-12-02, saved as 4b0ee7e — guessed: the mockup is a design reference, so the app's agreed words ("holes", "graphics card") stay |
 
-| N-007 | 2026-12-02 | "Package VideoRescue as a windows app, and add it to github." Answers to two questions: repository name "VideoRescue (Recommended)", visibility "Public (Recommended)". | done 2026-12-02: build, installer, self-update, portable, README, public repo — guessed: version stays 3.2.0; installer look without three mockups; made-up footage for screenshots |
+| N-007 | 2026-12-02 | "Package VideoRescue as a windows app, and add it to github." Answers to two questions: repository name "VideoRescue (Recommended)", visibility "Public (Recommended)". | done 2026-12-02: build, installer, self-update, portable, README, public repo, release v3.2.0 published on his "Publish now" — guessed: version stays 3.2.0; installer look without three mockups; made-up footage for screenshots |
 
 ### Approved and locked     (changing these needs Ali's yes)
 - (none)
@@ -175,13 +175,13 @@ Storage: test files in %TEMP%\videorescue-tests and the session scratchpad.
 - Two first-run test failures were test mistakes (bundled ffmpeg has no lavfi; fixture wiped the mdat marker) / rule: check a RED failure fails for the intended reason before writing the fix.
 
 ## Handoff                   (replaced each session)
-STATE     3.2.0 is packaged and on GitHub (public repo alistotleLB/VideoRescue, branch main). release\ holds the tested installer, portable exe, blockmap and latest.yml. "My Software" copy is still 3.1.0 and owns the right-click menu; nothing was installed on this PC (the test copy was removed).
+STATE     3.2.0 is released: public repo alistotleLB/VideoRescue (branch main, tag v3.2.0) with VideoRescue-Setup.exe, its blockmap, VideoRescue-Portable.exe and latest.yml. release\ holds the same files (the ones the tests ran on). "My Software" copy is still 3.1.0 and owns the right-click menu; nothing was installed on this PC (the test copy was removed).
 CHANGED   New: root package.json + package-lock.json, build/ (installer.nsh, icon, artwork), scripts/build.cjs + publish.cjs, tools/ (installer-art, installer-check.ps1, update-e2e.cjs, portable-check.cjs, hidden-run.ps1, readme-shots.cjs, sample/), resources/app/updater.js, README.md, docs/DEVELOPING.md, docs/RELEASE-NOTES-3.2.0.md, docs/img/. Changed: main.js (updater, portable-aware exe path, shortcut and right-click fixes), preload.js, screens.js, index.html (Restart to update), tests/ui.js (--built, self-update check), CHANGELOG line 5, READMEs, ARCHITECTURE.md.
 TESTS     engine 27/27; UI 24/24 on release/win-unpacked; portable 9/9; install + update 14/14. No test window came to the front in any run; right-click menu entry unchanged.
 OPEN      Not seen by a machine: a real update from GitHub between two published versions (C3 step 7), the uninstaller's pages, SmartScreen on a downloaded copy. Unsigned: no certificate. The first four commits carry the placeholder email videorescue@localhost.
 TRIED     Headless Edge for the installer artwork saved nothing; Electron off screen works.
 FINDINGS  electron-updater works from app.asar in Electron 38 (proved by update-e2e). Codex review (Sol): 8 findings, 5 fixed (portable unpack folder, Start-menu shortcut of another copy, win-unpacked mistaken for an installed copy, right-click menu after reinstall, existing remote tag); not taken: code signing (no certificate), busy flag kept in the page, missing cached installer.
-NEXT      If 3.2.0 is not released yet: `npm run release -- --built` after Ali's yes, then compare releases/latest/download/latest.yml with the local installer and try the README download button. Then Ali runs C3. Next version: start a fresh session.
+NEXT      Ali runs C3. For the next version: fresh session, raise the version, CHANGELOG section, docs/RELEASE-NOTES-<v>.md, `npm run dist`, `npm test`, the two slow checks if the update or start-up code changed, `npm run release -- --built`. The first real update (3.2.0 -> next) is the one path no machine has seen: watch it on Ali's installed copy.
 
 ## Log                       (append only, dated, real numbers; always last)
 - 2026-11-22 project file created. Found: Electron 38.8.6, app 3.1.0, bundled FFmpeg n7.1 (LGPL slim), Node 24.21 on PATH, WinGet ffmpeg on PATH. No git, no build scripts in folder. Full assessment written; 9 tests run (4 pass, 5 fail as listed).
@@ -190,3 +190,4 @@ NEXT      If 3.2.0 is not released yet: `npm run release -- --built` after Ali's
 - 2026-12-02 (later) Ali's four follow-ups applied (space check, Advanced, hover tips, Settings button). Engine 27/27, UI 22/22. Committed as the second save point.
 - 2026-12-02 (evening) Right panel rebuilt to Ali's mockup. UI 23/23, engine 27/27. Saved as 4b0ee7e.
 - 2026-12-02 (night) Packaging and GitHub (N-007). electron-builder 26.18 + electron-updater 6, Electron 38.8.6, app left in resources/app. Installer 100.6 MB, portable 92.9 MB. Engine 27/27, UI 24/24 on the built app, portable 9/9, install + self-update 14/14, all quiet. Codex: stills for the README footage (Astra) and a code review (Sol, 5 of 8 findings fixed). Public repo created and pushed. Not checked: a real GitHub-to-installed update between two releases, uninstaller pages, SmartScreen.
+- 2026-12-02 (night) 3.2.0 published on Ali's "Publish now" with `npm run release -- --built` (the tested files, commit 31ad1dd). Checked after publishing: 4 assets (installer 105,528,956 bytes, portable 97,363,294), releases/latest/download/latest.yml says 3.2.0 and its sha512 matches the local installer, both README download links answer with the right sizes.
