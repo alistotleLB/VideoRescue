@@ -1,0 +1,11 @@
+# Electron runtime files (not source) and large binaries
+/*.dll
+/*.pak
+/*.bin
+/*.dat
+/*.exe
+/vk_swiftshader_icd.json
+/LICENSES.chromium.html
+/locales/
+/version
+/resources/ffmpeg/*.exe

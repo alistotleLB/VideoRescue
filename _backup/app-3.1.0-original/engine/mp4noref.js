@@ -1,0 +1,649 @@
+'use strict';
+// MP4 / MOV rebuild WITHOUT a reference clip.
+//
+// Typical case: an unfinished download. The media data (mdat) is mostly there, but the index
+// (moov) at the end of the file is missing or only partly downloaded. Without the index we lose
+// where every frame starts, the timing and the codec settings. This module gets them back:
+//
+//   1. Salvage whatever index tables survived (sample sizes / chunk offsets / samples-per-chunk).
+//      Download managers fetch in pieces, so the end of the moov (usually the audio track's
+//      tables) is often present even when the start (video settings) is not.
+//   2. With the audio map, everything between two audio chunks is video: each gap is tiled
+//      exactly by length-prefixed NAL units, which also proves the audio sample count of every
+//      chunk. Without any tables the media data is walked by NAL structure alone.
+//   3. The video decoder settings are reconstructed (HEVC: hevc.recoverHevc).
+//   4. Timing: picture order counts give display order; the audio clock (sample counts) gives the
+//      frame rate and re-anchors the video after every hole, so sound stays in sync.
+//   5. Audio format: identified by test-decoding (AAC / AC-3 / E-AC-3); the sample rate is the
+//      one that makes the video frame rate a standard one.
+//   6. A Matroska stream is generated and remuxed by ffmpeg (stream copy) into the final file.
+
+const fs = require('fs');
+const { spawn } = require('child_process');
+const E = require('./ebml');
+const { ID } = E;
+const { HeaderReader } = require('./io');
+const { buildHeader } = require('./mkv');
+const mp4 = require('./mp4');
+const ff = require('./ffmpeg');
+const hevc = require('./hevc');
+const { BitReader, unescapeRbsp } = require('./h264');
+
+const STD_FPS = [23.976, 24, 25, 29.97, 30, 47.952, 48, 50, 59.94, 60, 119.88, 120];
+const AAC_RATES = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350];
+const EOS_HEVC = Buffer.from([0, 0, 0, 2, 0x48, 0x01]);   // end-of-sequence NAL unit
+const sleep0 = () => new Promise(r => setImmediate(r));
+
+// ------------------------------------------------------------------ 1. salvage index tables
+const TABLES = {
+  stsz: (b, p, size) => { const ss = b.readUInt32BE(p + 12), c = b.readUInt32BE(p + 16); return (ss === 0 ? size === 20 + 4 * c : size === 20) && { sampleSize: ss, count: c }; },
+  stco: (b, p, size) => { const c = b.readUInt32BE(p + 12); return size === 16 + 4 * c && { count: c }; },
+  co64: (b, p, size) => { const c = b.readUInt32BE(p + 12); return size === 16 + 8 * c && { count: c }; },
+  stsc: (b, p, size) => { const c = b.readUInt32BE(p + 12); return size === 16 + 12 * c && { count: c }; },
+  stts: (b, p, size) => { const c = b.readUInt32BE(p + 12); return size === 16 + 8 * c && { count: c }; },
+  ctts: (b, p, size) => { const c = b.readUInt32BE(p + 12); return size === 16 + 8 * c && { count: c }; },
+  stss: (b, p, size) => { const c = b.readUInt32BE(p + 12); return size === 16 + 4 * c && { count: c }; },
+};
+
+/** Find complete stbl tables in buf (file offset base). */
+function findTables(buf, base) {
+  const found = [];
+  for (const type of Object.keys(TABLES)) {
+    const tag = Buffer.from(type, 'latin1');
+    let i = buf.indexOf(tag, 4);
+    while (i >= 0) {
+      const p = i - 4;
+      if (p + 16 <= buf.length) {
+        const size = buf.readUInt32BE(p);
+        if (size >= 16 && p + size <= buf.length && buf.readUInt32BE(p + 8) === 0) {
+          const ok = TABLES[type](buf, p, size);
+          if (ok) found.push({ type, pos: p, end: p + size, filePos: base + p, ...ok });
+        }
+      }
+      i = buf.indexOf(tag, i + 1);
+    }
+  }
+  return found.sort((a, b) => a.pos - b.pos);
+}
+
+/** The tail of a samples-per-chunk table whose start was lost: 12-byte entries ending exactly at `end`. */
+function partialStsc(buf, end) {
+  const ents = []; let p = end, prev = Infinity;
+  while (p - 12 >= 0) {
+    const first = buf.readUInt32BE(p - 12), spc = buf.readUInt32BE(p - 8), id = buf.readUInt32BE(p - 4);
+    if (first < 1 || first >= prev || spc < 1 || spc > 100000 || id < 1 || id > 16) break;
+    ents.unshift({ first, spc }); prev = first; p -= 12;
+  }
+  return ents.length >= 2 ? ents : null;
+}
+
+function salvageTables(file, from, to, log) {
+  const len = Math.min(to - from, 768 << 20);
+  if (len < 64) return [];
+  const start = to - len;
+  const buf = Buffer.allocUnsafe(len);
+  const fd = fs.openSync(file, 'r');
+  try { fs.readSync(fd, buf, 0, len, start); } finally { fs.closeSync(fd); }
+  const t = findTables(buf, start);
+  const tracks = [];
+  for (const sz of t.filter(x => x.type === 'stsz')) {
+    // stbl order: stts, ctts, stss, stsc, stsz, stco/co64
+    const co = t.find(x => (x.type === 'stco' || x.type === 'co64') && x.pos >= sz.end && x.pos - sz.end < 64);
+    if (!co) continue;
+    const sizes = new Uint32Array(sz.count);
+    if (sz.sampleSize) sizes.fill(sz.sampleSize); else for (let i = 0; i < sz.count; i++) sizes[i] = buf.readUInt32BE(sz.pos + 20 + 4 * i);
+    const offsets = new Array(co.count);
+    for (let i = 0; i < co.count; i++) offsets[i] = co.type === 'co64' ? Number(buf.readBigUInt64BE(co.pos + 16 + 8 * i)) : buf.readUInt32BE(co.pos + 16 + 4 * i);
+    let stsc = null, stscPartial = false;
+    const full = t.find(x => x.type === 'stsc' && x.end === sz.pos);
+    if (full) { stsc = []; for (let i = 0; i < full.count; i++) stsc.push({ first: buf.readUInt32BE(full.pos + 16 + 12 * i), spc: buf.readUInt32BE(full.pos + 20 + 12 * i) }); }
+    else { stsc = partialStsc(buf, sz.pos); stscPartial = !!stsc; }
+    const stscPos = full ? full.pos : null;
+    const stts = stscPos != null ? t.find(x => x.type === 'stts' && x.end <= stscPos && stscPos - x.end < 4 << 20) : null;
+    let deltas = null;
+    if (stts) { deltas = []; for (let i = 0; i < stts.count; i++) deltas.push({ n: buf.readUInt32BE(stts.pos + 16 + 8 * i), d: buf.readUInt32BE(stts.pos + 20 + 8 * i) }); }
+    tracks.push({ sizes, offsets, stsc, stscPartial, deltas, tablesAt: sz.filePos });
+    log(`Surviving index tables: ${sz.count.toLocaleString()} sample sizes, ${co.count.toLocaleString()} chunk offsets` +
+      (stsc ? `, samples-per-chunk table ${stscPartial ? `(partial: from chunk ${stsc[0].first.toLocaleString()})` : '(complete)'}` : ', no samples-per-chunk table') + '.');
+  }
+  return tracks;
+}
+
+// ------------------------------------------------------------------ video codecs without a configuration
+const hT = n => (n[0] >> 1) & 0x3F;
+function genericVc(codec) {
+  if (codec === 'hevc') {
+    return {
+      codec: 'hevc', L: 4, hdrLen: 2,
+      plausibleFirstSlice: n => {
+        try {
+          const t = hT(n); const r = new BitReader(unescapeRbsp(n, 2, 24));
+          if (!r.u(1)) return false; if (t >= 16 && t <= 23) r.u(1);
+          if (r.ue() > 63) return false; const st = r.ue(); if (st > 2) return false;
+          return !(t >= 16 && t <= 21 && st !== 2);
+        } catch (_) { return false; }
+      },
+      validType: (h, h2) => (h & 0x80) === 0 && (((h & 1) << 5) | (h2 >> 3)) === 0 && (h2 & 7) !== 0 && ((hT([h]) <= 21 && (hT([h]) < 10 || hT([h]) >= 16)) || (hT([h]) >= 32 && hT([h]) <= 40)),
+      isSlice: n => hT(n) <= 21,
+      startsAU: (n, has) => { const t = hT(n); if (t === 35) return true; if (!has) return false; if ([32, 33, 34, 39].includes(t)) return true; return t <= 21 && (n[2] & 0x80) !== 0; },
+      isKey: types => types.some(t => t >= 16 && t <= 21),
+    };
+  }
+  return {
+    codec: 'h264', L: 4, hdrLen: 1,
+    plausibleFirstSlice: n => {
+      try { const t = n[0] & 31; if (t === 5 && (n[0] >> 5) === 0) return false; const r = new BitReader(unescapeRbsp(n, 1, 24)); if (r.ue() !== 0) return false; const st = r.ue(); if (st > 9) return false; if (t === 5 && st % 5 !== 2 && st % 5 !== 4) return false; return r.ue() < 256; } catch (_) { return false; }
+    },
+    validType: h => (h & 0x80) === 0 && [1, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 19, 20].includes(h & 31),
+    isSlice: n => { const t = n[0] & 31; return t === 1 || t === 5; },
+    startsAU: (n, has) => { const t = n[0] & 31; if (t === 9) return true; if (!has) return false; if ([6, 7, 8].includes(t)) return true; return (t === 1 || t === 5) && (n[1] & 0x80) !== 0; },
+    isKey: types => types.includes(5),
+  };
+}
+
+// ------------------------------------------------------------------ gaps
+function makeGapTest(gaps) {
+  const g = (gaps || []).slice().sort((a, b) => a.start - b.start);
+  return (a, b) => {           // does [a,b) touch a zero-filled hole?
+    let lo = 0, hi = g.length - 1;
+    while (lo <= hi) { const m = (lo + hi) >> 1; if (g[m].end <= a) lo = m + 1; else hi = m - 1; }
+    return lo < g.length && g[lo].start < b;
+  };
+}
+
+/**
+ * Split [a,b) into access units. ok = the region is tiled exactly by NAL units.
+ * Returns complete AUs before any failure.
+ */
+function tileRegion(hr, a, b, vc, inGap, maxNal = 256 << 20) {
+  const aus = []; let cur = null; let p = a; const L = vc.L;
+  let ok = true;
+  while (p < b) {
+    if (p + L + vc.hdrLen > b) { ok = false; break; }
+    const h = hr.get(p, L + 2);
+    let len = 0; for (let i = 0; i < L; i++) len = len * 256 + h[i];
+    if (len < vc.hdrLen + 1 || len > maxNal || p + L + len > b || !vc.validType(h[L], h[L + 1])) { ok = false; break; }
+    if (inGap(p, p + L + len)) { ok = false; break; }
+    if (hr.get(p + L + len - 1, 1)[0] === 0) { ok = false; break; }
+    const nal = Buffer.from(hr.get(p + L, Math.min(len, 64)));
+    if (!cur || vc.startsAU(nal, cur.hasSlice)) { if (cur) { if (!cur.hasSlice) { ok = false; break; } aus.push(cur); } cur = { pos: p, size: 0, types: [], hasSlice: false, fsp: -1 }; }
+    if (vc.isSlice(nal) && !cur.hasSlice) {
+      if (!vc.plausibleFirstSlice(nal)) { ok = false; cur = null; break; }
+      cur.hasSlice = true; cur.fsp = p + L;
+    }
+    cur.size += L + len; cur.types.push(vc.codec === 'h264' ? nal[0] & 31 : hT(nal));
+    p += L + len;
+  }
+  if (ok && cur && cur.hasSlice) aus.push(cur);
+  if (ok && cur && !cur.hasSlice) ok = false;
+  return { aus, ok, end: p };
+}
+
+function detectCodec(hr, a, b, inGap) {
+  let best = null;
+  for (const c of ['hevc', 'h264']) {
+    const vc = genericVc(c);
+    const r = tileRegion(hr, a, Math.min(b, a + (8 << 20)), vc, inGap);
+    const n = r.aus.length + (r.ok ? 1 : 0);
+    if (!best || n > best.n) best = { codec: c, n };
+  }
+  return best && best.n > 0 ? best.codec : null;
+}
+
+// ------------------------------------------------------------------ 2. map audio chunks + tile the video between them
+async function mapWithAudio(file, tr, mdat, vc, inGap, { log, onProgress, signal }) {
+  const hr = new HeaderReader(file, { block: 4096 });
+  try {
+    const nC = tr.offsets.length, nS = tr.sizes.length;
+    const spcKnown = new Int32Array(nC).fill(-1);
+    let K0 = nC;
+    if (tr.stsc && tr.stsc.length) {
+      K0 = tr.stsc[0].first - 1;
+      for (let e = 0; e < tr.stsc.length; e++) {
+        const a = tr.stsc[e].first - 1, b = e + 1 < tr.stsc.length ? tr.stsc[e + 1].first - 1 : nC;
+        for (let k = a; k < Math.min(b, nC); k++) spcKnown[k] = tr.stsc[e].spc;
+      }
+    }
+    // sample index at chunk K0, from the end of the table
+    let known = 0; for (let k = K0; k < nC; k++) known += Math.max(0, spcKnown[k]);
+    const S0 = nS - known;
+    const spcVals = [...new Set([...spcKnown].filter(v => v > 0))];
+    const maxSpc = Math.max(4, ...spcVals) + 2;
+    const chunks = new Array(nC);
+    const video = [];
+    let lossNext = false, unresolvedRun = 0;
+    const pushRegion = (a, b, anchor) => {
+      if (b <= a) return true;
+      const r = tileRegion(hr, a, b, vc, inGap);
+      r.aus.forEach((au, i) => { au.anchor = anchor; au.regionFirst = i === 0; au.loss = i === 0 && lossNext; video.push(au); });
+      if (r.aus.length) lossNext = false;
+      if (!r.ok) lossNext = true;
+      return r.ok;
+    };
+    // video before the first audio chunk
+    pushRegion(mdat.start, Math.min(mdat.end, tr.offsets[0]), 0);
+    let s = 0, sOk = true, lastT = Date.now();
+    const sum = (from, m) => { let a = 0; for (let i = 0; i < m; i++) a += tr.sizes[from + i]; return a; };
+    // can chunk k at sample index s0 hold m samples, followed by a cleanly tiled video gap?
+    const fits = (k, s0, m) => {
+      if (s0 < 0 || s0 + m > nS) return false;
+      const off = tr.offsets[k], next = k + 1 < nC ? tr.offsets[k + 1] : mdat.end;
+      const e = off + sum(s0, m);
+      if (e === next) return true;
+      if (e > next || inGap(off, e)) return false;
+      return tileRegion(hr, e, next, vc, inGap).ok;
+    };
+    let resolved = 0, unresolved = 0, mismatch = 0;
+    for (let k = 0; k < nC; k++) {
+      if (signal && signal.aborted) throw new Error('Cancelled');
+      if (Date.now() - lastT > 100) { await sleep0(); lastT = Date.now(); if (onProgress) onProgress(k / nC, { frames: video.length }); }
+      if (k === K0) { if (sOk && s !== S0) { mismatch = s - S0; log(`Audio map check: forward count ${s} vs table ${S0} at chunk ${K0} — using the table.`); } s = S0; sOk = true; }
+      const off = tr.offsets[k], next = k + 1 < nC ? tr.offsets[k + 1] : mdat.end;
+      let m = -1;
+      if (spcKnown[k] > 0 && sOk) m = spcKnown[k];
+      else if (sOk) {
+        for (let c = 1; c <= maxSpc && m < 0; c++) if (fits(k, s, c)) m = c;
+      } else if (!inGap(off, off + 1024)) {
+        // re-synchronise the sample index after a hole: the right index makes this chunk and the next one fit
+        const W = 64 + 4 * unresolvedRun;
+        for (let d = 0; d <= W && m < 0; d++) for (const s1 of d ? [s + d, s - d] : [s]) {
+          for (let c = 1; c <= maxSpc && m < 0; c++) {
+            if (!fits(k, s1, c)) continue;
+            const off2 = tr.offsets[k + 1];
+            let chain = k + 1 >= nC || k + 1 === K0;
+            for (let c2 = 1; c2 <= maxSpc && !chain; c2++) if (off2 !== undefined && fits(k + 1, s1 + c, c2)) chain = true;
+            if (chain) { m = c; s = s1; }
+          }
+          if (m >= 0) break;
+        }
+      }
+      if (m > 0) {
+        chunks[k] = { pos: off, first: s, n: m, size: sum(s, m) };
+        resolved++; unresolvedRun = 0;
+        const e = off + chunks[k].size;
+        pushRegion(e, next, s + m);
+        s += m; sOk = true;
+      } else {
+        chunks[k] = null; unresolved++; unresolvedRun++;
+        // guess how many samples the lost chunk had, to keep the re-sync window small
+        s += spcVals.length ? Math.round(spcVals.reduce((a, b) => a + b, 0) / spcVals.length) : 1;
+        sOk = false; lossNext = true;
+      }
+    }
+    if (onProgress) onProgress(1, { frames: video.length });
+    return { chunks, video, resolved, unresolved, mismatch, readBytes: hr.bytesRead };
+  } finally { hr.close(); }
+}
+/** No tables at all: walk the media data by NAL structure; anything that isn't video is skipped. */
+async function mapVideoOnly(file, mdat, vc, inGap, { onProgress, signal }) {
+  const hr = new HeaderReader(file, { block: 64 * 1024 });
+  try {
+    const video = []; let pos = mdat.start, lossNext = false, lastT = Date.now();
+    while (pos < mdat.end) {
+      if (signal && signal.aborted) throw new Error('Cancelled');
+      if (Date.now() - lastT > 100) { await sleep0(); lastT = Date.now(); if (onProgress) onProgress((pos - mdat.start) / (mdat.end - mdat.start), { frames: video.length }); }
+      const r = mp4.readVideoRun(hr, pos, mdat.end, vc, 256 << 20, Infinity, 1);
+      if (r) { r.aus.forEach((au, i) => { au.fsp = au.firstSlicePos; au.anchor = null; au.loss = i === 0 && lossNext; video.push(au); }); pos = r.end; lossNext = false; continue; }
+      let q = -1;
+      for (let c = pos + 1; c < Math.min(mdat.end, pos + (64 << 20)); c++) {
+        const h = hr.get(c, 6); if (h.length < 6) break;
+        if (!vc.validType(h[4], h[5])) continue;
+        if (mp4.videoStartsAt(hr, c, mdat.end, vc, 256 << 20)) { q = c; break; }
+      }
+      if (q < 0) break;
+      if (q - pos > 65536 || inGap(pos, q)) lossNext = true;
+      pos = q;
+    }
+    return { chunks: [], video };
+  } finally { hr.close(); }
+}
+
+// ------------------------------------------------------------------ 3. audio format
+function adts(frame, sfIdx, ch, obj = 2) {
+  const len = frame.length + 7;
+  return Buffer.concat([Buffer.from([0xFF, 0xF1, ((obj - 1) << 6) | (sfIdx << 2) | (ch >> 2), ((ch & 3) << 6) | (len >> 11), (len >> 3) & 0xFF, ((len & 7) << 5) | 0x1F, 0xFC]), frame]);
+}
+async function identifyAudio(frames, log) {
+  if (!frames.length) return null;
+  const f0 = frames[0];
+  if (f0[0] === 0x0B && f0[1] === 0x77) {
+    const bsid = f0[5] >> 3;
+    if (bsid <= 10) {
+      const fscod = f0[4] >> 6; const sr = [48000, 44100, 32000][fscod] || 48000;
+      const acmod = f0[6] >> 5; const chans = [2, 1, 2, 3, 3, 4, 4, 5][acmod];
+      log(`Audio: AC-3, ${sr} Hz.`);
+      return { codec: 'ac3', codecId: 'A_AC3', sampleRates: [sr], spf: 1536, channels: chans };
+    }
+    const fscod = f0[4] >> 6; const sr = fscod === 3 ? [24000, 22050, 16000][(f0[4] >> 4) & 3] : [48000, 44100, 32000][fscod];
+    const nb = fscod === 3 ? 6 : [1, 2, 3, 6][(f0[4] >> 4) & 3];
+    log(`Audio: E-AC-3, ${sr} Hz.`);
+    return { codec: 'eac3', codecId: 'A_EAC3', sampleRates: [sr], spf: nb * 256, channels: 6 };
+  }
+  // raw AAC (the usual case in MP4): find the channel layout that decodes without errors
+  const test = frames.slice(0, 150);
+  for (const obj of [2, 5]) for (const ch of [2, 6, 1, 8]) {
+    const data = Buffer.concat(test.map(f => adts(f, obj === 5 ? 6 : 3, ch === 8 ? 7 : ch, 2)));
+    const r = await ff.run(['-v', 'error', '-f', 'aac', '-i', 'pipe:0', '-f', 'null', '-'], { input: data });
+    if (!r.stderr.trim()) {
+      log(`Audio: AAC-LC, ${ch} channel(s) — decodes cleanly.`);
+      return { codec: 'aac', codecId: 'A_AAC', sampleRates: obj === 5 ? [24000, 22050] : [48000, 44100, 32000, 96000], spf: 1024, channels: ch, sbr: obj === 5 };
+    }
+  }
+  return null;
+}
+function ascFor(sr, ch) {
+  const i = AAC_RATES.indexOf(sr); const cfg = ch === 8 ? 7 : ch;
+  return Buffer.from([(2 << 3) | (i >> 1), ((i & 1) << 7) | (cfg << 3)]);
+}
+
+// ------------------------------------------------------------------ 4. timing
+function snapFps(f) {
+  let best = null;
+  for (const s of STD_FPS) { const e = Math.abs(f - s) / s; if (!best || e < best.e) best = { fps: s === 23.976 ? 24000 / 1001 : s === 29.97 ? 30000 / 1001 : s === 59.94 ? 60000 / 1001 : s === 47.952 ? 48000 / 1001 : s === 119.88 ? 120000 / 1001 : s, e }; }
+  return best;
+}
+
+/** Decode index → frame rate, against the audio clock (anchors are audio sample indexes). */
+function estimateFps(video, secsPerSample) {
+  // longest run without loss
+  let bestRun = null, runStart = 0;
+  for (let i = 0; i <= video.length; i++) {
+    if (i === video.length || (i > runStart && video[i].loss)) {
+      if (!bestRun || i - runStart > bestRun[1] - bestRun[0]) bestRun = [runStart, i];
+      runStart = i;
+    }
+  }
+  if (!bestRun) return null;
+  const pts = [];
+  for (let i = bestRun[0]; i < bestRun[1]; i++) if (video[i].regionFirst && video[i].anchor != null) pts.push([i, video[i].anchor * secsPerSample]);
+  if (pts.length < 10) return null;
+  // least squares slope of index vs time
+  const n = pts.length; let sx = 0, sy = 0, sxx = 0, sxy = 0;
+  for (const [y, x] of pts) { sx += x; sy += y; sxx += x * x; sxy += x * y; }
+  const fps = (n * sxy - sx * sy) / (n * sxx - sx * sx);
+  return { fps, run: bestRun, points: pts };
+}
+
+function computeTiming(file, video, vc, fps, secsPerSample, log) {
+  const hr = new HeaderReader(file, { block: 4096 });
+  try {
+    // offset between the video decode clock and the audio clock, measured in the first clean stretch
+    let d = 0, tol = 3;
+    if (secsPerSample) {
+      const ds = [];
+      let lossSeen = false;
+      for (let i = 0; i < video.length && ds.length < 4000; i++) {
+        if (video[i].loss && i > 0) lossSeen = true;
+        if (lossSeen) break;
+        if (video[i].regionFirst && video[i].anchor != null) ds.push(i / fps - video[i].anchor * secsPerSample);
+      }
+      ds.sort((a, b) => a - b);
+      if (ds.length) {
+        d = ds[Math.floor(ds.length / 2)];
+        const spread = (ds[Math.floor(ds.length * 0.98)] - ds[Math.floor(ds.length * 0.02)]) * fps;
+        tol = Math.max(3, Math.ceil(spread) + 2);
+      }
+    }
+    const expectIdx = au => Math.round((au.anchor * secsPerSample + d) * fps);
+    // segments: decodable runs that start at a random-access picture
+    let seg = null, wait = true, skipLeading = false, dropped = 0, segments = 0, idx = 0, maxPts = -1, resyncs = 0;
+    let st = null, period = 0, lastKept = null;
+    const finish = () => {
+      if (!seg || !seg.aus.length) return;
+      const order = seg.aus.slice().sort((a, b) => a.period - b.period || a.poc - b.poc || a.dec - b.dec);
+      let base = seg.base + seg.lead;
+      if (base <= maxPts) base = maxPts + 1;
+      order.forEach((au, r) => { au.pts = base + r; });
+      maxPts = Math.max(maxPts, base + order.length - 1);
+    };
+    for (let i = 0; i < video.length; i++) {
+      const au = video[i];
+      // undetected loss: the running decode index drifted away from the audio clock
+      if (!wait && secsPerSample && au.regionFirst && au.anchor != null && Math.abs(idx - expectIdx(au)) > tol) { au.loss = true; resyncs++; }
+      if (au.loss) { wait = true; }
+      if (wait) {
+        if (!vc.isKey(au.types)) { au.drop = true; dropped++; idx++; continue; }
+        finish();
+        // tell the decoder the previous sequence ended, so the restart's picture numbering is fresh
+        if (lastKept && vc.codec === 'hevc') lastKept.eos = true;
+        wait = false; skipLeading = true; segments++;
+        const startIdx = secsPerSample && au.anchor != null && (i > 0) ? expectIdx(au) : idx;
+        idx = startIdx;
+        seg = { base: startIdx, lead: 0, aus: [] };
+        st = { prevMsb: 0, prevLsb: 0, n: 0, started: false }; period = 0;
+      }
+      const nal = Buffer.from(hr.get(au.fsp, 64));
+      if (skipLeading) {
+        if (au.types.some(t => t === 8 || t === 9)) { au.drop = true; dropped++; seg.lead++; idx++; continue; }   // RASL: references are gone
+        if (!vc.isKey(au.types) && !au.types.some(t => t === 6 || t === 7)) skipLeading = false;
+      }
+      let r = null; try { r = vc.poc(nal, st); } catch (_) { r = null; }
+      if (vc.codec === 'hevc' && au.types.some(t => t === 19 || t === 20)) period++;
+      if (vc.codec === 'h264' && au.types.includes(5)) period++;
+      au.period = period; au.poc = r ? r.poc : 0; au.dec = idx; au.key = vc.isKey(au.types);
+      seg.aus.push(au); idx++; lastKept = au;
+    }
+    finish();
+    log(`Timing: ${segments} continuous stretch(es); ${dropped} frame(s) dropped (unplayable after holes)${resyncs ? `; ${resyncs} re-synchronisation(s) to the audio clock` : ''}.`);
+    return { dropped, segments, d, frames: video.length - dropped };
+  } finally { hr.close(); }
+}
+
+// ------------------------------------------------------------------ analysis
+async function analyze(file, { gaps = [], hintW, hintH, log = () => {}, onProgress, signal, rec: knownRec, onRec, reference, requireTables } = {}) {
+  const size = fs.statSync(file).size;
+  const r = new E.FileReader(file, 1 << 20);
+  let top; try { top = mp4.topLevel(r); } finally { r.close(); }
+  const md = top.find(b => b.type === 'mdat');
+  if (!md) throw new Error('No media data (mdat) found');
+  const mdat = { start: md.dataStart, end: Math.min(size, md.end > md.dataStart ? md.end : size) };
+  log(`Media data: ${(mdat.end - mdat.start).toLocaleString()} bytes; ${(size - mdat.end).toLocaleString()} bytes after it (where the index belongs).`);
+  const inGap = makeGapTest(gaps);
+  const progress = (a, b) => (v, info) => onProgress && onProgress(a + (b - a) * v, info);
+
+  // tables that survived
+  const tables = mdat.end < size ? salvageTables(file, mdat.end, size, log) : [];
+  const hr = new HeaderReader(file, { block: 65536 });
+  let codec;
+  try {
+    const firstEnd = tables.length ? Math.min(...tables.map(t => t.offsets[0] || mdat.end)) : mdat.end;
+    codec = detectCodec(hr, mdat.start, firstEnd > mdat.start + 16 ? firstEnd : mdat.start + (8 << 20), inGap);
+    // classify the salvaged tracks: a track whose first sample is tiled by NAL units is video
+    for (const t of tables) {
+      const vc = genericVc(codec || 'hevc');
+      const o = t.offsets[0], s0 = t.sizes[0];
+      t.kind = s0 && tileRegion(hr, o, o + s0, vc, inGap).ok ? 'video' : 'audio';
+    }
+  } finally { hr.close(); }
+  if (!codec) throw new Error('The media data does not start with H.264/HEVC video');
+  log(`Video codec: ${codec === 'hevc' ? 'H.265/HEVC' : 'H.264/AVC'} (length-prefixed NAL units).`);
+  const gvc = genericVc(codec);
+  const aTrack = tables.find(t => t.kind === 'audio' && t.offsets.length > 1);
+
+  // walk
+  let walk;
+  if (aTrack) {
+    log(`Using the surviving audio map (${aTrack.offsets.length.toLocaleString()} chunks) to cut out the video frames between them.`);
+    walk = await mapWithAudio(file, aTrack, mdat, gvc, inGap, { log, onProgress: progress(0, 0.45), signal });
+    log(`Audio chunks: ${walk.resolved.toLocaleString()} placed exactly, ${walk.unresolved.toLocaleString()} lost in holes.`);
+  } else if (requireTables) {
+    const e = new Error('No part of the index survived'); e.stage = 'tables'; throw e;
+  } else {
+    log('No usable index tables survived — walking the media data by its structure (audio cannot be separated reliably and is left out).');
+    walk = await mapVideoOnly(file, mdat, gvc, inGap, { onProgress: progress(0, 0.45), signal });
+  }
+  log(`Video frames found: ${walk.video.length.toLocaleString()}.`);
+  if (walk.video.length < 30) throw new Error('Too little video could be separated from the media data');
+
+  // decoder configuration from the first clean stretch
+  const sample = [];
+  {
+    const fd = fs.openSync(file, 'r');
+    try {
+      let start = 0;
+      for (let i = 0; i < walk.video.length && sample.length < 600; i++) {
+        const au = walk.video[i];
+        if (au.loss) { sample.length = 0; start = i; }
+        const b = Buffer.allocUnsafe(au.size); fs.readSync(fd, b, 0, au.size, au.pos);
+        sample.push({ data: b, key: gvc.isKey(au.types) });
+      }
+      void start;
+    } finally { fs.closeSync(fd); }
+  }
+  let rec = knownRec || null;
+  if (rec) log('Decoder settings: reusing the earlier reconstruction.');
+  else if (codec === 'hevc') {
+    try { rec = await hevc.recoverHevc(sample, { hintW, hintH, log, reference, progress: progress(0.45, 0.85) }); }
+    catch (e) { e.stage = 'video'; throw e; }
+    if (reference && rec.method !== 'reference' && rec.confidence === 'low') { const e = new Error('The reference video\'s settings do not fit this video'); e.stage = 'video'; throw e; }
+  } else {
+    const h264 = require('./h264');
+    try { rec = await h264.recoverH264(sample.map((p, i) => ({ ...p, pts: i })), { log, reference, progress: progress(0.45, 0.85) }); }
+    catch (e) { e.stage = 'video'; throw e; }
+  }
+  if (!knownRec && onRec) onRec(rec);
+  const vc = mp4.makeVideoCodec({ codec, config: rec.codecPrivate });
+
+  // audio format + clock
+  let audio = null, secsPerSample = null, fpsInfo = null;
+  if (aTrack) {
+    const fd = fs.openSync(file, 'r');
+    const frames = [];
+    try {
+      for (const c of walk.chunks) {
+        if (!c || inGap(c.pos, c.pos + c.size)) continue;
+        let p = c.pos;
+        for (let j = 0; j < c.n && frames.length < 200; j++) { const n = aTrack.sizes[c.first + j]; const b = Buffer.allocUnsafe(n); fs.readSync(fd, b, 0, n, p); frames.push(b); p += n; }
+        if (frames.length >= 200) break;
+      }
+    } finally { fs.closeSync(fd); }
+    audio = await identifyAudio(frames, log);
+    if (audio) {
+      let best = null;
+      for (const sr of audio.sampleRates) {
+        const est = estimateFps(walk.video, audio.spf / sr);
+        if (!est) continue;
+        const sn = snapFps(est.fps);
+        log(`  at ${sr} Hz the video would run at ${est.fps.toFixed(3)} fps${sn.e < 0.003 ? ` (≈ ${sn.fps.toFixed(3)})` : ''}`);
+        if (!best || sn.e < best.e) best = { ...sn, sr, raw: est.fps };
+      }
+      if (best) {
+        audio.sampleRate = best.sr; secsPerSample = audio.spf / best.sr;
+        fpsInfo = { fps: best.e < 0.003 ? best.fps : best.raw, measured: best.raw, snapped: best.e < 0.003 };
+        if (audio.codec === 'aac') audio.asc = ascFor(best.sr, audio.channels);
+        log(`Audio sample rate: ${best.sr} Hz; video frame rate ${fpsInfo.fps.toFixed(3)} fps (measured against the audio clock: ${best.raw.toFixed(4)}).`);
+      } else audio = null;
+    } else log('Audio format could not be identified — the audio is left out.');
+  }
+  if (!fpsInfo) {
+    const fps = /(\d{2}(?:\.\d+)?)\s*fps/i.exec(file) ? parseFloat(/(\d{2}(?:\.\d+)?)\s*fps/i.exec(file)[1]) : 24000 / 1001;
+    fpsInfo = { fps, measured: null, snapped: false };
+    log(`Frame rate assumed: ${fps.toFixed(3)} fps (no audio clock to measure it).`);
+  }
+  const timing = computeTiming(file, walk.video, vc, fpsInfo.fps, secsPerSample, log);
+  if (onProgress) onProgress(1, {});
+  const kept = walk.video.filter(a => !a.drop);
+  const durationMs = (Math.max(0, ...kept.map(a => a.pts)) + 1) / fpsInfo.fps * 1000;
+  const audioSamples = aTrack ? walk.chunks.reduce((a, c) => a + (c && !inGap(c.pos, c.pos + c.size) ? c.n : 0), 0) : 0;
+  return {
+    file, size, mdat, codec, rec, vc: null, fps: fpsInfo, audio, aTrack: aTrack ? { sizes: aTrack.sizes, offsets: null } : null,
+    walk, timing, frames: kept.length, keys: kept.filter(a => a.key).length, durationMs, gaps,
+    audioSeconds: audio ? audioSamples * audio.spf / audio.sampleRate : 0,
+    lostAudioChunks: walk.unresolved || 0,
+  };
+}
+
+// ------------------------------------------------------------------ 5. writing
+/**
+ * Build the Matroska stream and pipe it into ffmpeg, which writes the final MP4/MOV/MKV by stream copy.
+ * maxBytes limits the source range (for previews and tests).
+ */
+async function write(a, outPath, { onProgress, signal, maxBytes = Infinity, maxSeconds = Infinity, log = () => {} } = {}) {
+  const inGap = makeGapTest(a.gaps);
+  const fps = a.fps.fps, frameNs = 1e9 / fps;
+  const tracks = [{ number: 1, type: 1, codecId: a.codec === 'h264' ? 'V_MPEG4/ISO/AVC' : 'V_MPEGH/ISO/HEVC', codecPrivate: a.rec.codecPrivate,
+    width: a.rec.width, height: a.rec.height, defaultDurationNs: frameNs, lang: 'und' }];
+  const au = a.audio;
+  if (au) tracks.push({ number: 2, type: 2, lang: 'und', sampleRate: au.sampleRate, channels: au.channels, codecId: au.codecId, codecPrivate: au.asc, defaultDurationNs: 1e9 * au.spf / au.sampleRate });
+  const limitPos = a.mdat.start + maxBytes;
+  const maxNs = maxSeconds * 1e9;
+  const ev = [];
+  for (const v of a.walk.video) {
+    if (v.drop || v.pos + v.size > limitPos) continue;
+    const ts = v.pts * frameNs;
+    if (ts > maxNs && v.key) break;           // cut at a keyframe so every kept frame still has its references
+    ev.push({ pos: v.pos, size: v.size, track: 1, ts, key: v.key, eos: v.eos });
+  }
+  if (au) {
+    const spfNs = 1e9 * au.spf / au.sampleRate;
+    const prime = au.codec === 'aac' ? 1 : 0;   // AAC encoders put one frame of start-up delay first (the lost edit list used to hide it)
+    for (const c of a.walk.chunks) {
+      if (!c || c.pos + c.size > limitPos) continue;
+      let p = c.pos;
+      for (let j = 0; j < c.n; j++) {
+        const n = a.aTrack.sizes[c.first + j];
+        const ts = (c.first + j - prime) * spfNs;
+        if (!inGap(p, p + n) && ts <= maxNs) ev.push({ pos: p, size: n, track: 2, ts, key: true });
+        p += n;
+      }
+    }
+  }
+  ev.sort((x, y) => x.pos - y.pos);
+  const maxTs = ev.reduce((m, e) => Math.max(m, e.ts), 0);
+  const hdr = buildHeader({ tracks, timescale: 1e6, title: 'Recovered by VideoRescue', segmentSize: null, durationTs: (maxTs + frameNs) / 1e6 });
+
+  const exe = ff.findFfmpeg(); if (!exe) throw new Error('ffmpeg not found');
+  const ext = require('path').extname(outPath).toLowerCase();
+  const args = ['-y', '-v', 'error', '-f', 'matroska', '-i', 'pipe:0', '-map', '0', '-c', 'copy'];
+  if (ext !== '.mkv' && a.codec === 'hevc') args.push('-tag:v', 'hvc1');
+  args.push(outPath);
+  const proc = spawn(exe, args, { stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true });
+  let stderr = ''; proc.stderr.on('data', d => { stderr += d; if (stderr.length > 20000) stderr = stderr.slice(-10000); });
+  const done = new Promise(res => proc.on('close', code => res(code)));
+  let broken = false; proc.stdin.on('error', () => { broken = true; });
+  const put = buf => new Promise((res, rej) => { if (broken) return rej(new Error('ffmpeg stopped: ' + stderr.slice(-400))); proc.stdin.write(buf) ? res() : proc.stdin.once('drain', res); });
+  if (signal) signal.addEventListener('abort', () => { try { proc.kill(); } catch (_) { /* */ } }, { once: true });
+
+  const fd = fs.openSync(a.file, 'r');
+  // read-ahead in big sequential slices
+  const SL = 64 << 20; let slPos = -1, slBuf = Buffer.allocUnsafe(SL + (16 << 20)), slLen = 0;
+  const readAt = (pos, len) => {
+    if (len > SL) { const b = Buffer.allocUnsafe(len); fs.readSync(fd, b, 0, len, pos); return b; }
+    if (slPos < 0 || pos < slPos || pos + len > slPos + slLen) { slLen = fs.readSync(fd, slBuf, 0, SL, pos); slPos = pos; }
+    return slBuf.subarray(pos - slPos, pos - slPos + len);
+  };
+  let written = 0, n = 0;
+  try {
+    await put(hdr.buf);
+    let cl = null;
+    const flush = async () => {
+      if (!cl || !cl.parts.length) return;
+      const tcEl = E.elUint(ID.Timecode, cl.tc);
+      const body = Buffer.concat([tcEl, ...cl.parts]);
+      await put(Buffer.concat([E.encId(ID.Cluster), E.encSize(body.length, 8), body]));
+      written += body.length; cl = null;
+    };
+    let lastT = Date.now();
+    for (const e of ev) {
+      if (signal && signal.aborted) throw new Error('Cancelled');
+      const tsMs = Math.round(e.ts / 1e6);
+      if (cl && (tsMs - cl.tc > 30000 || tsMs - cl.tc < -30000 || cl.bytes > (8 << 20) || (e.track === 1 && e.key && cl.bytes > (1 << 20)))) await flush();
+      if (!cl) cl = { tc: Math.max(0, tsMs - 2000), parts: [], bytes: 0 };
+      const payload = e.eos ? Buffer.concat([readAt(e.pos, e.size), EOS_HEVC]) : readAt(e.pos, e.size);
+      const head = Buffer.alloc(4); head[0] = 0x80 | e.track; head.writeInt16BE(tsMs - cl.tc, 1); head[3] = e.key ? 0x80 : 0;
+      const block = Buffer.concat([E.encId(ID.SimpleBlock), E.encSize(4 + payload.length), head, payload]);
+      cl.parts.push(block); cl.bytes += block.length; n++;
+      if (Date.now() - lastT > 250) { lastT = Date.now(); if (onProgress) onProgress(Math.min(1, (e.pos - a.mdat.start) / Math.min(a.mdat.end - a.mdat.start, maxBytes)), { frames: n }); }
+    }
+    await flush();
+  } finally {
+    fs.closeSync(fd);
+    try { proc.stdin.end(); } catch (_) { /* */ }
+  }
+  const code = await done;
+  if (code !== 0 || !fs.existsSync(outPath)) throw new Error('ffmpeg could not write the output: ' + stderr.slice(-600));
+  if (stderr.trim()) log('ffmpeg: ' + stderr.trim().split(/\r?\n/).slice(-3).join(' | '));
+  return { output: outPath, blocks: n, durationMs: (maxTs + frameNs) / 1e6, bytes: fs.statSync(outPath).size };
+}
+
+module.exports = { mapWithAudio, makeGapTest, analyze, write, salvageTables, findTables, partialStsc, tileRegion, genericVc, snapFps };

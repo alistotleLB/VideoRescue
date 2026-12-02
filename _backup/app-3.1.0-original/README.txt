@@ -1,0 +1,66 @@
+VideoRescue 3.1 — corrupted video repair
+=========================================
+
+Install with VideoRescue-Setup-3.1.0.exe (per-user, no admin rights; optional desktop shortcut and
+right-click menu), or unzip the portable version anywhere and run "VideoRescue.exe". Drop a damaged video on the window (or click "Choose file…"),
+review the diagnosis, then press "Repair video". The repaired copy is written next to
+the original as "<name>.repaired.mkv" — the damaged file is never modified.
+
+New in 3.1
+  • Unfinished MP4 downloads, no reference needed: when the download's index (moov) is missing or only
+    partly downloaded, VideoRescue uses whatever part of the index survived (usually the sound track's
+    map) to cut the video frames out exactly, works out the frame rate and the sound format, skips the
+    holes and keeps the sound in sync after each one. Output is MP4; video and sound are copied, not
+    re-encoded. The video's decoder settings are rebuilt automatically for x265 encodes; for videos
+    from hardware encoders (graphics card / Apple), choose one sample video encoded the same way, for
+    example another release from the same uploader.
+
+New in 3.0
+  • Camera / drone / phone recordings that won't open ("moov atom not found"): choose a short healthy
+    clip recorded on the same device with the same settings as a reference, and VideoRescue rebuilds
+    the recording. H.264 and HEVC video, PCM/AAC/AC-3 audio. Output is MOV (DaVinci Resolve-friendly);
+    AAC sound is saved as 24-bit PCM because its frame sizes were in the lost index.
+  • HEVC (H.265) MKVs with a lost header: settings found in the stream, taken from a reference file, or
+    rebuilt automatically for x265 encodes (block sizes, bit depth, SAO, AMP, transform depths …).
+  • Plain-language summary of what happened and what you'll get, with technical details folded away.
+  • Taskbar progress, a notification when a long repair finishes, right-click "Repair with VideoRescue"
+    (Settings, or ticked in the installer), and your options/window size are remembered.
+
+What it repairs
+  • MKV / WebM (deep rebuild): destroyed headers, zero-filled holes from unfinished
+    downloads, truncated endings, broken seek index. Every intact cluster is salvaged
+    and a fresh header, track list and seek index are written.
+  • Lost H.264 decoder configuration: when the header that held the SPS/PPS is gone,
+    VideoRescue reconstructs it from the surviving slice data (slice-header analysis +
+    decode experiments + image statistics) and verifies it by decoding.
+  • Audio/subtitles are identified from their raw data: DTS, AC-3, E-AC-3, TrueHD,
+    MP2/MP3, AAC (configuration found by test decoding), SRT/ASS text, PGS.
+  • MP4 / MOV / AVI / TS / FLV / MPG: error-tolerant salvage remux into MKV.
+  • Optional reference file: a healthy file from the same camera / release lets it
+    copy the exact original track setup instead of reconstructing it.
+
+Repair modes
+  • New repaired copy (default): the original is never touched. Reading and writing overlap,
+    so the speed is set by your disks; saving to a different drive than the original is faster
+    (the app suggests one, and checks there is enough free space first).
+  • Repair in place (MKV): patches the damaged file directly — a new header in the dead area at
+    the start, damaged blocks turned into padding, a fresh seek index at the end. Takes seconds
+    even for huge files. An undo journal "<file>.vrundo" is saved first; "Undo" restores the
+    original byte-for-byte.
+
+Files with many / very long gaps (unfinished downloads)
+  • The scan reads the start and end of the file fully, probes the middle sparsely and finds the
+    exact edges of every gap with a binary search — a few seconds even for huge, mostly-empty files.
+  • "Keep damaged frames after holes": off (default) = playback skips cleanly to the next intact
+    keyframe after each hole; on = more footage survives, with smearing until the next keyframe.
+
+After repairing, the result is test-decoded at five points across the timeline and
+thumbnails are shown, so you can see the repair worked before opening it.
+
+Tip: if the file came from an unfinished download (FDM, torrent, browser), resuming
+that download restores the missing bytes exactly — VideoRescue makes the part you
+already have playable now.
+
+Command line (same engine, needs Node.js):  node cli.js <file> [--out out.mkv] [--ref ref.mkv]
+
+Bundled ffmpeg: slim LGPL build of FFmpeg 7.1 (10 MB) — see resources\ffmpeg\README.txt.

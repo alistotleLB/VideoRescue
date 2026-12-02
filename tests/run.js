@@ -1,0 +1,220 @@
+'use strict';
+// VideoRescue automated tests:  node tests/run.js [name-filter]
+// Uses the shipped engine (resources/app/engine) and the bundled ffmpeg, like the real app.
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { spawn } = require('child_process');
+
+const ROOT = path.join(__dirname, '..');
+const APP = path.join(ROOT, 'resources', 'app');
+process.env.VIDEORESCUE_FFMPEG = path.join(ROOT, 'resources', 'ffmpeg', 'ffmpeg.exe');
+const fx = require('./fixtures');
+const R = require(path.join(APP, 'engine', 'repair'));
+const ff = require(path.join(APP, 'engine', 'ffmpeg'));
+const E = require(path.join(APP, 'engine', 'ebml'));
+
+const md5 = f => crypto.createHash('md5').update(fs.readFileSync(f)).digest('hex');
+const exists = f => fs.existsSync(f);
+const leftovers = dir => fs.readdirSync(dir).filter(n => /\.partial|\.vrtmp/.test(n));
+function assert(c, msg) { if (!c) throw new Error(msg); }
+async function rejects(p, re, msg) {
+  try { await p; } catch (e) { assert(!re || re.test(e.message), `${msg}: wrong error "${e.message}"`); return e; }
+  throw new Error(msg + ': did not fail');
+}
+
+const tests = [];
+const test = (name, fn) => tests.push({ name, fn });
+
+// ---------------------------------------------------------------- repairs that already worked (regression)
+test('lost MKV header is rebuilt and verifies 5/5', async () => {
+  const f = fx.fresh('hdrlost');
+  const rep = await R.analyze(f, {});
+  const res = await R.repair(rep, {});
+  const v = await R.verify(res.output, {});
+  assert(v.ok, 'verify not ok'); assert(v.duration === '2:00', 'duration ' + v.duration);
+  assert(!leftovers(path.dirname(f)).length, 'temp files left: ' + leftovers(path.dirname(f)));
+});
+test('MKV with holes and cut end verifies', async () => {
+  const f = fx.fresh('holes');
+  const rep = await R.analyze(f, {}); const res = await R.repair(rep, {}); const v = await R.verify(res.output, {});
+  assert(v.ok, 'verify not ok');
+});
+test('TS with a hole is salvaged', async () => {
+  const f = fx.fresh('holes-ts');
+  const rep = await R.analyze(f, {}); assert(rep.plan === 'remux', 'plan ' + rep.plan);
+  const res = await R.repair(rep, {}); const v = await R.verify(res.output, {});
+  assert(v.ok, 'verify not ok');
+});
+test('in-place repair once, then undo, gives back the exact original', async () => {
+  const f = fx.fresh('holes'); const before = md5(f);
+  const rep = await R.analyze(f, {}); assert(rep.inPlace.possible, 'in-place not possible');
+  await R.repair(rep, { mode: 'inplace' });
+  assert((await R.verify(f, {})).ok, 'verify after in-place not ok');
+  R.undo(f);
+  assert(md5(f) === before, 'undo did not restore the original');
+});
+
+// ---------------------------------------------------------------- A1 output = input
+test('A1: saving over the original is refused and the original stays intact', async () => {
+  const f = fx.fresh('holes'); const before = md5(f);
+  const rep = await R.analyze(f, {});
+  await rejects(R.repair(rep, { output: f }), /original/i, 'repair onto the source');
+  await rejects(R.repair(rep, { output: f.toUpperCase() }), /original/i, 'repair onto the source (other case)');
+  assert(md5(f) === before, 'original changed');
+});
+test('A1: a remux onto the original is refused too', async () => {
+  const f = fx.fresh('holes-ts'); const before = md5(f);
+  const rep = await R.analyze(f, {});
+  await rejects(R.repair(rep, { output: f }), /original/i, 'remux onto the source');
+  assert(md5(f) === before, 'original changed');
+});
+
+// ---------------------------------------------------------------- A2 cancel
+test('A2: ffmpeg.run rejects with "Cancelled" when aborted', async () => {
+  const ac = new AbortController(); setTimeout(() => ac.abort(), 100);
+  await rejects(ff.run(['-re', '-i', path.join(fx.DIR, 'clean.mkv'), '-f', 'null', '-'], { signal: ac.signal }), /cancel/i, 'aborted run');
+});
+test('A2: ffmpeg.run rejects when it times out', async () => {
+  await rejects(ff.run(['-re', '-i', path.join(fx.DIR, 'clean.mkv'), '-f', 'null', '-'], { timeoutMs: 300 }), /time/i, 'timed-out run');
+});
+test('A2: ffmpeg.run refuses to start when already cancelled', async () => {
+  const ac = new AbortController(); ac.abort();
+  await rejects(ff.run(['-version'], { signal: ac.signal }), /cancel/i, 'pre-aborted run');
+});
+test('A2: cancelling a salvage fails with "Cancelled" and leaves no file behind', async () => {
+  const f = fx.fresh('holes-ts'); const rep = await R.analyze(f, {});
+  const ac = new AbortController(); setTimeout(() => ac.abort(), 120);
+  await rejects(R.repair(rep, { signal: ac.signal }), /cancel/i, 'cancelled remux');
+  assert(!exists(rep.output), 'output left behind'); assert(!leftovers(path.dirname(f)).length, 'partial left behind');
+});
+test('A2: cancelling an MKV rebuild leaves no file behind', async () => {
+  const f = fx.fresh('holes'); const rep = await R.analyze(f, {});
+  const ac = new AbortController(); ac.abort();
+  await rejects(R.repair(rep, { signal: ac.signal }), /cancel/i, 'cancelled rebuild');
+  assert(!exists(rep.output), 'output left behind'); assert(!leftovers(path.dirname(f)).length, 'partial left behind');
+});
+
+// ---------------------------------------------------------------- A3 / A5 undo safety
+test('A3: a second in-place repair is refused while an undo journal exists', async () => {
+  const f = fx.fresh('hdrlost');
+  await R.repair(await R.analyze(f, {}), { mode: 'inplace' });
+  const rep2 = await R.analyze(f, {});
+  assert(!rep2.inPlace.possible, 'in-place offered again');
+  await rejects(R.repair(rep2, { mode: 'inplace' }), /undo|journal|in place/i, 'second in-place');
+});
+test('A5: analysing a file that was patched in place reports that undo is available', async () => {
+  const f = fx.fresh('hdrlost');
+  await R.repair(await R.analyze(f, {}), { mode: 'inplace' });
+  const rep2 = await R.analyze(f, {});
+  assert(rep2.undoAvailable === true, 'undoAvailable not reported');
+});
+test('A3: undo is refused if the file changed after the in-place repair', async () => {
+  const f = fx.fresh('holes');
+  await R.repair(await R.analyze(f, {}), { mode: 'inplace' });
+  fs.appendFileSync(f, Buffer.from('changed later'));
+  let threw = false; try { R.undo(f); } catch (e) { threw = /changed/i.test(e.message); }
+  assert(threw, 'undo ran on a changed file');
+});
+test('in-place repair is not offered when a download-manager marker sits next to the file', async () => {
+  const f = fx.fresh('holes'); fs.writeFileSync(path.join(path.dirname(f), 'holes.mkv.part'), '');
+  const rep = await R.analyze(f, {});
+  assert(!rep.inPlace.possible && /download/i.test(rep.inPlace.reason), 'in-place still offered: ' + JSON.stringify(rep.inPlace));
+});
+
+// ---------------------------------------------------------------- A8 / naming
+test('A8: MP4 output names are checked for collisions after the extension is chosen', async () => {
+  const d = path.dirname(fx.fresh('holes')); const src = path.join(d, 'movie.mp4');
+  fs.writeFileSync(path.join(d, 'movie.repaired.mp4'), 'earlier repair');
+  const out = R.defaultOutput(src, '.mp4');
+  assert(path.extname(out) === '.mp4' && !exists(out), 'got ' + out);
+});
+test('two sources with the same name get readable, different output names', async () => {
+  const f = fx.fresh('holes'); const d = path.dirname(f);
+  fs.writeFileSync(path.join(d, 'holes.repaired.mkv'), 'from the mkv');
+  const out = R.defaultOutput(path.join(d, 'holes.ts'));
+  assert(path.basename(out) === 'holes.ts.repaired.mkv', 'got ' + path.basename(out));
+});
+test('resolution hints come from the file name, not the folder', async () => {
+  assert(!R.hintsFromName('C:\\1080\\clip.mp4').hintH, 'folder name used');
+  assert(R.hintsFromName('C:\\x\\clip.1080p.mp4').hintH === 1080, 'file name ignored');
+});
+
+// ---------------------------------------------------------------- A10 pipe hang
+test('A10: writing into an ffmpeg that died fails instead of hanging', async () => {
+  const noref = require(path.join(APP, 'engine', 'mp4noref'));
+  const proc = spawn(process.execPath, ['-e', 'setTimeout(()=>process.exit(1),50)'], { stdio: ['pipe', 'ignore', 'pipe'] });
+  const put = noref.makePipeWriter(proc);
+  const big = Buffer.alloc(8 << 20);
+  const t = setTimeout(() => {}, 0);
+  const race = Promise.race([(async () => { for (let i = 0; i < 20; i++) await put(big); })(), new Promise((_, rej) => setTimeout(() => rej(new Error('HUNG')), 8000))]);
+  const e = await rejects(race, null, 'write into dead process');
+  clearTimeout(t);
+  assert(e.message !== 'HUNG', 'writer hung');
+});
+
+// ---------------------------------------------------------------- A11 cancel with concurrent requests
+test('A11: Cancel still stops a running job after another request arrives', async () => {
+  const { makeDispatcher } = require(path.join(APP, 'engine', 'dispatch'));
+  const sent = [];
+  const api = {
+    analyze: (_f, { signal }) => new Promise((res, rej) => { const t = setTimeout(() => res({ ok: 1 }), 5000); signal.addEventListener('abort', () => { clearTimeout(t); rej(new Error('Cancelled')); }); }),
+    driveInfo: () => ({ drives: [] }),
+  };
+  const handle = makeDispatcher(api, m => sent.push(m));
+  const job = handle({ id: 1, cmd: 'analyze', file: 'x' });
+  await handle({ id: 2, cmd: 'drives', file: 'x', output: 'y', size: 1 });
+  handle({ cmd: 'cancel' });
+  await job;
+  const r = sent.find(m => m.id === 1);
+  assert(r && r.type === 'error' && /cancel/i.test(r.message), 'job not cancelled: ' + JSON.stringify(r));
+});
+
+// ---------------------------------------------------------------- A12 / verify
+test('A12: verify honours Cancel', async () => {
+  const f = fx.fresh('holes'); const res = await R.repair(await R.analyze(f, {}), {});
+  const ac = new AbortController(); ac.abort();
+  await rejects(R.verify(res.output, { signal: ac.signal }), /cancel/i, 'verify after cancel');
+});
+test('verify adds a check point right after each repaired hole', async () => {
+  const f = fx.fresh('holes'); const res = await R.repair(await R.analyze(f, {}), {});
+  const v = await R.verify(res.output, { extraTimes: [40, 70] });
+  assert(v.checks.length === 7, 'checks ' + v.checks.length);
+  assert(v.checks.some(c => Math.abs(c.at - 40) < 0.01), 'no check at 40 s');
+});
+test('every verify check point that decodes has its own thumbnail', async () => {
+  const f = fx.fresh('hdrlost'); const res = await R.repair(await R.analyze(f, {}), {});
+  const v = await R.verify(res.output, {});
+  assert(v.thumbs.length === v.checks.length, `${v.thumbs.length} thumbs for ${v.checks.length} checks`);
+});
+
+// ---------------------------------------------------------------- small ones
+test('scan never reports reading more than the file size in full mode', async () => {
+  const { scanZeroGaps } = require(path.join(APP, 'engine', 'scan'));
+  const f = fx.fresh('holes'); const s = await scanZeroGaps(f, { mode: 'full' });
+  assert(s.bytesRead <= s.size, `${s.bytesRead} > ${s.size}`);
+});
+test('an MP4 with a destroyed start is not mistaken for MKV because of a stray marker', async () => {
+  const f = fx.fresh('mp4-badstart'); const r = new E.FileReader(f);
+  try { const c = R.detectContainer(r); assert(c.type === 'mp4', 'detected ' + c.type); } finally { r.close(); }
+});
+test('space needed for a camera rebuild counts the temporary copy and PCM audio', async () => {
+  const need = R.spaceNeeded({ plan: 'mp4-orphan', size: 1e9, recoveredMs: 3600e3, tracks: [{ kind: 'audio', codec: 'AAC', channels: 2, sampleRate: 48000 }] });
+  assert(need >= 2e9 + 1e9, 'need ' + need);
+});
+
+// ---------------------------------------------------------------- runner
+(async () => {
+  const filter = process.argv[2];
+  fx.build();
+  let pass = 0, fail = 0;
+  for (const t of tests) {
+    if (filter && !t.name.toLowerCase().includes(filter.toLowerCase())) continue;
+    const t0 = Date.now();
+    try { await t.fn(); pass++; console.log(`PASS  ${t.name}  (${((Date.now() - t0) / 1000).toFixed(1)} s)`); }
+    catch (e) { fail++; console.log(`FAIL  ${t.name}\n      ${e.message.split('\n')[0]}`); }
+  }
+  console.log(`\n${pass} passed, ${fail} failed`);
+  try { fs.rmSync(path.join(fx.DIR, 'run'), { recursive: true, force: true }); } catch (_) { /* */ }
+  process.exit(fail ? 1 : 0);
+})();
