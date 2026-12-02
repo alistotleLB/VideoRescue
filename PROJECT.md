@@ -6,7 +6,7 @@ Read this before doing anything. Claude updates it at the end of every session.
 A Windows desktop app that repairs damaged or unfinished video files (MKV rebuild, lost-index MP4/MOV, salvage of other containers) without touching the original unless asked.
 
 ## Current state            (rewritten every session, 15 lines max)
-Works:   v3.2.0 in this folder (Workspace copy). All 22 findings of UI-AUDIT.md applied: honest cancel/error/needs-sample/can't-repair screens, plain words, result on top with "Play repaired video", calmer first screen, own dialogs, keyboard, light + dark, About, first-run tour, What's new, update check. Plus Ali's four follow-ups (N-005): free-space check counts only data still in the file, sample clip + technical log under Advanced, explanations as hover tips, old two-way button look in Settings. Right panel rebuilt to Ali's own mockup (N-006), not yet committed. 27/27 engine tests and 23/23 UI checks pass on the real exe, run quietly. Second save point = 3d02025 (before the panel rebuild).
+Works:   v3.2.0 in this folder (Workspace copy). All 22 findings of UI-AUDIT.md applied: honest cancel/error/needs-sample/can't-repair screens, plain words, result on top with "Play repaired video", calmer first screen, own dialogs, keyboard, light + dark, About, first-run tour, What's new, update check. Plus Ali's four follow-ups (N-005): free-space check counts only data still in the file, sample clip + technical log under Advanced, explanations as hover tips, old two-way button look in Settings. Right panel rebuilt to Ali's own mockup (N-006). 27/27 engine tests and 23/23 UI checks pass on the real exe, run quietly. Save points: b297a8e (3.1.1), 3d02025 (3.2.0 audit work), 4b0ee7e (right panel).
 Broken:  nothing known.
 Not done: automatic install of updates ("Restart to update"), branded installer, GitHub page (README, screenshots with real footage), the time-based "repair strip" redesign; older feature list (batch queue, full-file check, video-only MP4 rebuild, report export, Electron upgrade).
 Next:    Ali runs checklist C2; says the GitHub repository name (switches on the update check and the GitHub link in About); says where the build/installer scripts are. Then the release work (desktop-release + github-readme skills).
@@ -126,7 +126,7 @@ Storage: test files in %TEMP%\videorescue-tests and the session scratchpad.
 
 | N-005 | 2026-12-02 | "Save it .. but first I noticed some stuff .. 1- I got a not enough disk space error to repar. … the final repaied file was only 700mb .. which could have fit on the drive. Is there a way to avoid this? 2 - Hide the sample clip option under advanced. Also place the technical log under that. 3 - Hide explanations into tool tips on hover. 4 - In the settings page, I prefer the old Next to Original and In a folder button design." | done 2026-12-02 — guessed: "explanations" = the side-panel option explanations (Settings keeps its own); committed as the second save point |
 
-| N-006 | 2026-12-02 | "I still need to improve the right panel .. it's too messy and disorienting.. Use the attached mockup for design reference .." (mockup image of the panel) | done 2026-12-02, not yet committed — guessed: the mockup is a design reference, so the app's agreed words ("holes", "graphics card") stay |
+| N-006 | 2026-12-02 | "I still need to improve the right panel .. it's too messy and disorienting.. Use the attached mockup for design reference .." (mockup image of the panel) | done 2026-12-02, saved as 4b0ee7e — guessed: the mockup is a design reference, so the app's agreed words ("holes", "graphics card") stay |
 
 ### Approved and locked     (changing these needs Ali's yes)
 - (none)
@@ -139,7 +139,7 @@ Storage: test files in %TEMP%\videorescue-tests and the session scratchpad.
 - Two first-run test failures were test mistakes (bundled ffmpeg has no lavfi; fixture wiped the mdat marker) / rule: check a RED failure fails for the intended reason before writing the fix.
 
 ## Handoff                   (replaced each session)
-STATE     3.2.0 in the Workspace copy. Save points: b297a8e = 3.1.1, 3d02025 = 3.2.0 before the panel rebuild. The panel rebuild is uncommitted. "My Software" copy still 3.1.0 and owns the right-click menu.
+STATE     3.2.0 in the Workspace copy. Save points: b297a8e = 3.1.1, 3d02025 = 3.2.0 audit work, 4b0ee7e = right panel. Nothing is pushed. "My Software" copy still 3.1.0 and owns the right-click menu.
 CHANGED   renderer/index.html, styles.css, app.js (rewritten), new renderer/screens.js, new CHANGELOG.md; main.js, preload.js; package.json 3.2.0; READMEs; tests/fixtures.js, new tests/ui.js; new docs/ARCHITECTURE.md, UI-AUDIT.md, docs/ui-audit/ (before / after-group-a / after-group-b / after, compare.html).
 TESTS     node tests/ui.js: 23 passed. node tests/run.js: 27 passed. No test window came to the front in the final run; right-click menu entry unchanged.
 OPEN      Not seen automatically: Windows file pickers, the finish notification, a real drag from File Explorer, time-left on a long repair, "Copy path" (clipboard left alone), light/dark title-bar buttons (drawn by Windows). On checklist C2.
@@ -153,4 +153,4 @@ NEXT      Ali: C2, repo name, build scripts, redesign yes/no. Then release work 
 - 2026-11-22 3.1.1: fixed A1–A12 + small issues + interface problems (flat health map, check points by time with after-hole points, empty-state panel, Advanced fold, collapsible log, output name/folder, focus outlines, reduced motion, text contrast 4.0→5.0:1+, codec names). Also found and fixed: verify check points shifted by the file's start time. Tests 4/26 → 26/26. Backup at _backup/app-3.1.0-original.
 - 2026-12-02 UI audit (UI-AUDIT.md, 22 findings, 23 screenshots; real app run 14 times quietly). Save point b297a8e. 3.2.0: all findings applied in three groups, each re-run on the real exe. New tests/ui.js: 21/21. Engine 26/26. Helpers: Codex fresh-eyes x2, Opus code review x1 (12 bugs fixed). One incident: start-up crash showed error boxes during a test run (fixed, guarded).
 - 2026-12-02 (later) Ali's four follow-ups applied (space check, Advanced, hover tips, Settings button). Engine 27/27, UI 22/22. Committed as the second save point.
-- 2026-12-02 (evening) Right panel rebuilt to Ali's mockup. UI 23/23, engine 27/27. Not committed yet.
+- 2026-12-02 (evening) Right panel rebuilt to Ali's mockup. UI 23/23, engine 27/27. Saved as 4b0ee7e.
