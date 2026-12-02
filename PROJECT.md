@@ -6,22 +6,26 @@ Read this before doing anything. Claude updates it at the end of every session.
 A Windows desktop app that repairs damaged or unfinished video files (MKV rebuild, lost-index MP4/MOV, salvage of other containers) without touching the original unless asked.
 
 ## Current state            (rewritten every session, 15 lines max)
-Works:   v3.1.1 in this folder (Workspace copy). All bugs A1–A12 + the small ones from ASSESSMENT-2026-11-22.md fixed; 26/26 automatic tests pass; real app checked with screenshots.
-Broken:  nothing known. Not done (features / redesign, need Ali's choice): batch queue, undo centre, full-file check, video-only MP4 rebuild, time-based "repair strip" redesign, report export, auto-update, Electron upgrade.
-Next:    Ali runs checklist C1 on this copy; then decide whether to copy 3.1.1 over "My Software\VideoRescue" (still 3.1.0) and rebuild the installer.
-Not yet tried by Ali: everything in 3.1.1.
-Waiting on Ali: checklist C1 (2026-11-22); where are the build/installer scripts?
+Works:   v3.2.0 in this folder (Workspace copy). All 22 findings of UI-AUDIT.md applied: honest cancel/error/needs-sample/can't-repair screens, plain words, result on top with "Play repaired video", calmer first screen, own dialogs, keyboard, light + dark, About, first-run tour, What's new, update check. Plus Ali's four follow-ups (N-005): free-space check counts only data still in the file, sample clip + technical log under Advanced, explanations as hover tips, old two-way button look in Settings. 27/27 engine tests and 22/22 UI checks pass on the real exe, run quietly. Saved as the second save point.
+Broken:  nothing known.
+Not done: automatic install of updates ("Restart to update"), branded installer, GitHub page (README, screenshots with real footage), the time-based "repair strip" redesign; older feature list (batch queue, full-file check, video-only MP4 rebuild, report export, Electron upgrade).
+Next:    Ali runs checklist C2; says the GitHub repository name (switches on the update check and the GitHub link in About); says where the build/installer scripts are. Then the release work (desktop-release + github-readme skills).
+Not yet tried by Ali: everything in 3.1.1 and 3.2.0.
+Waiting on Ali: checklist C2; GitHub repo name; build/installer scripts; whether he wants the redesign (three mockup directions first).
 
 ## Ali's goals              (his exact words, dated; never reworded)
 "Please go over this project, and asess it from the grounds up. 1- predict any potential problems 2- propose enhancements, features. 3- Propose debugs." - Ali, 2026-11-22
 "Execute all the fixes proposed above , use any skills that will help with the implementation of these changes." - Ali, 2026-11-22
-Claude's reading: fix every bug in sections A (A1–A12 + smaller ones) and the interface problems in section D; features (C) and the redesign direction are proposals, not fixes.
+"I want to prepare this product for public release via github and as a windows app. Use the below prompt to audit the UI, and use the devibify skill to make the design more original." - Ali, 2026-12-02
+"apply all. Use helpers where benefitial." - Ali, 2026-12-02
+Claude's reading (2026-12-02): "apply all" = all 22 numbered findings of UI-AUDIT.md, within the current look. The optional redesign (audit section 5) was not a finding and was not started.
+Claude's reading (2026-11-22): fix every bug in sections A (A1–A12 + smaller ones) and the interface problems in section D; features (C) and the redesign direction are proposals, not fixes.
 
 ## What matters most
 Never lose or damage the user's original video. (Claude's reading — to confirm with Ali.)
 
 ## Scope
-In: the Electron app in `resources/app` (main.js, preload.js, cli.js, engine/*, renderer/*), bundled ffmpeg, tests/.
+In: the Electron app in `resources/app` (main.js, preload.js, cli.js, engine/*, renderer/* incl. screens.js, CHANGELOG.md), bundled ffmpeg, tests/ (run.js engine, ui.js interface), docs/ (ARCHITECTURE.md, ui-audit/).
 Out (for now): the installer (VideoRescue-Setup-3.1.0.exe) — its script is not in this folder.
 
 ## Decisions and why
@@ -33,12 +37,29 @@ Out (for now): the installer (VideoRescue-Setup-3.1.0.exe) — its script is not
 - Verify passes `-ss` relative to the file's start time and counts "no picture decoded" as an error. Why: ffmpeg's input -ss counts from start_time; files with a lost start were checked at the wrong times (and past the end) and reported clean.
 - Engine messages go through `engine/dispatch.js` (one AbortController per job). Why: a quick request mid-repair replaced the shared controller and broke Cancel; also makes it testable without Electron.
 - Window runs with `sandbox: true`; open/show only files the app analysed or wrote.
+- (3.2.0) Engine wording is never changed at the source; it is reworded where shown (app.js plainIssue/plainInfo/friendly). Why: the page detects an unfinished download from the engine's own sentence, and the CLI shares the engine.
+- (3.2.0) Cancel is recognised with isCancel()/rawMsg(), never e.message. Why: Electron wraps engine errors ("Error invoking remote method…"), so a cancel used to be shown as a failure.
+- (3.2.0) One word for damage: "hole". One name for the helper file: "sample clip". Percentages have one decimal.
+- (3.2.0) After a repair the result replaces the verdict at the top, the side panel shows only Play / Show in folder / Repair again, and the repair choices return with "Repair again with other options". Why: audit finding 5 and the outside review.
+- (3.2.0) All questions and messages are the app's own dialogs (ask/openModal). The Windows finish notification stays, with its off switch — Ali's call, not yet made.
+- (3.2.0) Updates: the app only checks the latest GitHub release and opens the download page. Why: no build pipeline or repo yet; electron-updater comes with the release work. `repository` in package.json switches the check and the GitHub link on.
+- (3.2.0) Test switches need a development copy (tests/ui.js next to the exe). Why: so an installed app can't be made invisible or pointed at another URL by an environment variable. Installers must not ship tests/.
+- (3.2.0) Version 3.2.0, CHANGELOG.md inside resources/app (the one source for "What's new").
+- (3.2.0, Ali 2026-12-02) Space needed for a new copy = the data still in the file (size minus the missing amount) + 5%, plus the usual 256 MB margin; the camera-rebuild plan is unchanged. Why: a 28 GB file with most of it missing repaired to 700 MB but was refused on a drive with 15 GB free. If the estimate ever runs short, the write stops, the partial copy is deleted and the page says the drive ran out of space.
+- (3.2.0, Ali 2026-12-02) Side-panel explanations are hover/focus tips (`data-tip`, small "i" mark); the reason an option is unavailable stays visible. Sample clip and Technical log live under Advanced, which opens by itself when a sample clip is needed. Settings keeps its explanations and the earlier teal two-way button.
+
+## Design direction
+Current look kept (no redesign agreed): dark neutral surfaces with a light twin that follows Windows; teal only for actions and selection, green/amber/red only for status; Segoe UI Variable (system font, Windows-only app) with Cascadia Mono for paths; sizes 12/13/14/16/20, weights 400/600, one 8 px radius; only the verdict/result is boxed. Signature element: the damage strip (grey band, red striped holes) and the row of checked pictures after repair. Live response: pointing at a hole says where it is; progress block with time left while working.
 
 ## How to build and run
 Build: unknown — package.json lists @electron/packager and resedit but no build script; not in this folder. Ask Ali. (App code is loose JS in resources/app, so edits there change this build directly.)
 Run:   `VideoRescue.exe` in this folder.
-Test:  `node tests/run.js` (26 tests, ~35 s; first run builds test videos in %TEMP%\videorescue-tests with the WinGet ffmpeg). Filter: `node tests/run.js A3`.
-       UI screenshots: env VR_AUTOTEST=<file> VR_SHOTS=<dir> [VR_SETTINGS=1] [VR_MODE=inplace] [VR_STOP_AFTER_ANALYZE=1], then run VideoRescue.exe.
+Test:  `node tests/run.js` (27 engine tests, ~35 s; first run builds test videos in %TEMP%\videorescue-tests with the WinGet ffmpeg). Filter: `node tests/run.js A3`.
+       `node tests/ui.js` (22 interface checks on the real exe, ~1 min, quiet: nothing comes to the front; throw-away profiles). One check: `--only cancel`. Screenshots: `--shots <folder>`.
+       After any change to main.js run `node tests/ui.js --only first-screen` first.
+       Older screenshot script still works: env VR_AUTOTEST=<file> VR_SHOTS=<dir> [VR_SETTINGS=1] [VR_MODE=inplace] [VR_STOP_AFTER_ANALYZE=1] plus `--user-data-dir=<temp folder>`, then run VideoRescue.exe.
+How it fits together: docs/ARCHITECTURE.md.
+Save points: local git repo since 2026-12-02 (first commit b297a8e = 3.1.1 before the UI work). Nothing is pushed anywhere.
 Backup of the original 3.1.0 code: `_backup/app-3.1.0-original`.
 
 ## Machine and tool quirks  (add the moment a trap is found)
@@ -46,6 +67,10 @@ Backup of the original 3.1.0 code: `_backup/app-3.1.0-original`.
 - Bundled ffmpeg has no lavfi/test inputs and can't encode H.264; use the WinGet ffmpeg on PATH to make test clips.
 - Bash cwd resets to the project root after each call; use absolute paths. Heredoc JS with `\\.` regexes failed to match — write patch scripts to a file instead.
 - PowerShell `Remove-Item` on scratchpad wildcards is blocked; use new random sub-folders instead.
+- Bash heredocs in this tool halve backslashes ("\\b" arrives as a backspace character): write patch scripts with the Write tool into the scratchpad and run them with node.
+- A start-up error in main.js shows Electron's error box in front of Ali (happened once on 2026-12-02, about 19 s per test copy) -> main.js line 2 now exits quietly under VR_AUTOTEST; still run one UI check before the full suite after touching main.js.
+- window.close() called from the page drops the debugging connection; tests/ui.js sends a real WM_CLOSE instead (pressWindowClose).
+- git here has no global name/email; this repo has a local one (email is a placeholder — set the real one before publishing).
 - The VR_AUTOTEST screenshot run used to show the window in front of Ali's work -> since 2026-11-28 `main.js` (QUIET) makes it see-through, click-through, unfocusable, shown without focus, with no notification or taskbar flash; screenshots (capturePage) still work. Old main.js in `_backup/2026-11-28-before-quiet-tests/`.
 
 ## Ground rules
@@ -61,7 +86,10 @@ Storage: test files in %TEMP%\videorescue-tests and the session scratchpad.
 | Real app run leaves right-click menu alone | registry before/after | unchanged | Claude | PASS (2026-11-22) |
 | Unfinished MP4, index fully lost | cli.js on test file | rebuild without sample | Claude | FAIL — still asks for a sample (feature C5, not done) |
 | MP4 hole remux decode errors | full decode | 0 | Claude | not re-run; remux keeps corrupt AAC frames (known, unchanged) |
-| Ali: checklist C1 | below | all OK | Ali | not run |
+| UI checks (22: states, wording, cancel, keyboard, sizes, scaling, tour, What's new, About, light/dark contrast, close question) | node tests/ui.js | 21/21 pass, no test window in front | Claude | PASS 22/22 (2026-12-02) |
+| Automatic suite after 3.2.0 | node tests/run.js | 27/27 pass | Claude | PASS 27/27 (2026-12-02) |
+| Ali: checklist C1 | below | all OK | Ali | not run (superseded by C2) |
+| Ali: checklist C2 | below | all OK | Ali | not run |
 
 ### Known failures
 - Unfinished MP4 with the whole index lost asks for a sample video (since 2026-11-22). Needs feature C5.
@@ -70,7 +98,21 @@ Storage: test files in %TEMP%\videorescue-tests and the session scratchpad.
 - (none)
 
 ### Ali's checklists
-- C1: build 3.1.1, `Desktop\My Software - Workspace\VideoRescue\VideoRescue.exe`. Steps in the 2026-11-22 report. Result: pending.
+- C1: build 3.1.1, `Desktop\My Software - Workspace\VideoRescue\VideoRescue.exe`. Steps in the 2026-11-22 report. Result: pending (superseded by C2).
+- C2 (2026-12-02): build 3.2.0, same exe. Use a copy of a damaged video, never the only copy.
+  1. Start the app: first screen shows one drop area and "Your original file is never changed…". (If Windows is in light mode, the app is light.)
+  2. Drop a damaged video: verdict, first picture and damage strip fit one screen; point at a striped hole.
+  3. Press "Repair video", then Cancel quickly on a big file: a sentence says the original is safe.
+  4. Repair again and let it finish: result at the top with pictures; "Play repaired video" plays it; "Show in folder" opens the folder.
+  5. "Repair again with other options" brings the choices back.
+  6. Press F1: About shows version 3.2.0, "See what's new", "Show the tour", "Created by Ali Chehade Farhat".
+  7. Press Ctrl+, : Settings opens; Escape closes it.
+  8. Start a repair on a big file and click the window's X: the app's own question appears; "Keep working" keeps it open.
+  9. Right-click the file name: "Copy path" and "Show in folder".
+  10. Drag a real file from File Explorer onto the window (not tested automatically).
+  11. Open the 28 GB file again on the drive with 15 GB free: the repair now starts.
+  12. Point at "New repaired copy" and at the small "i" marks: the explanation appears. Open Advanced: sample clip and Technical log are there.
+  Result: pending.
 
 ## Ali's notes               (every request/feedback, word for word)
 | Id | Date | Ali's words | Status |
@@ -78,23 +120,33 @@ Storage: test files in %TEMP%\videorescue-tests and the session scratchpad.
 | N-001 | 2026-11-22 | "Please go over this project, and asess it from the grounds up. 1- predict any potential problems 2- propose enhancements, features. 3- Propose debugs. Use Project keeper and frontend design skills." | done 2026-11-22 (ASSESSMENT-2026-11-22.md) |
 | N-002 | 2026-11-22 | "Execute all the fixes proposed above , use any skills that will help with the implementation of these changes." | done 2026-11-22 (3.1.1) — guessed: "fixes" = sections A + D problems, not the C features / redesign |
 
+| N-003 | 2026-12-02 | "I want to prepare this product for public release via github and as a windows app. Use the below prompt to audit the UI, and use the devibify skill to make the design more original. … Use helpers where benefitial." (with a pasted 6-step audit prompt) | audit done 2026-12-02 (UI-AUDIT.md); release work not started |
+| N-004 | 2026-12-02 | "apply all. Use helpers where benefitial." | done 2026-12-02 (3.2.0) — guessed: "all" = the 22 findings, not the optional redesign |
+
+| N-005 | 2026-12-02 | "Save it .. but first I noticed some stuff .. 1- I got a not enough disk space error to repar. … the final repaied file was only 700mb .. which could have fit on the drive. Is there a way to avoid this? 2 - Hide the sample clip option under advanced. Also place the technical log under that. 3 - Hide explanations into tool tips on hover. 4 - In the settings page, I prefer the old Next to Original and In a folder button design." | done 2026-12-02 — guessed: "explanations" = the side-panel option explanations (Settings keeps its own); committed as the second save point |
+
 ### Approved and locked     (changing these needs Ali's yes)
 - (none)
 
 ## Lessons
 - Launching a second copy of the app for testing changed Ali's right-click menu / cause: start-up re-pointed the menu to whichever exe ran / rule: fixed in 3.1.1; still check `HKCU\Software\Classes\SystemFileAssociations\.mkv\shell\VideoRescue\command` after UI tests.
 - A "missing thumbnail" looked cosmetic but was the verify check landing past the end of the file / cause: ffmpeg -ss counts from start_time / rule: chase every small test mismatch to its cause before calling it cosmetic.
+- A global search-and-replace in main.js turned the test switch into a start-up crash, and Electron's error boxes appeared in front of Ali / cause: "!!process.env.VR_AUTOTEST" contains the string being replaced, and the whole suite was run before a single check / rule: after touching main.js run one check first; start-up errors under VR_AUTOTEST now exit quietly.
+- The audit's worst finding (cancel shown as failure) was a one-line cause hidden by Electron's error wrapper / rule: when the screen says nothing, read the hidden log before assuming a design gap.
 - Two first-run test failures were test mistakes (bundled ffmpeg has no lavfi; fixture wiped the mdat marker) / rule: check a RED failure fails for the intended reason before writing the fix.
 
 ## Handoff                   (replaced each session)
-STATE     3.1.1 in the Workspace copy: all assessed bugs fixed, 26/26 tests, real app screenshots fine. "My Software" copy still 3.1.0.
-CHANGED   engine/ffmpeg.js, repair.js, mkv.js, mp4.js, mp4noref.js, scan.js, worker.js, new dispatch.js; main.js, preload.js; renderer app.js, index.html, styles.css; package.json 3.1.1; READMEs; new tests/ (run.js, fixtures.js).
-TESTS     node tests/run.js: 26 passed, 0 failed. Real app: hole repair 8/8 check points, in-place + reopen shows Undo, menu unchanged.
-OPEN      Not tested automatically: close-during-repair dialog, save dialog (.mp4/.mov filter, refusing the original), drag-and-drop under the sandbox, Windows notification — on Ali's checklist C1.
-TRIED     —
-FINDINGS  ffmpeg input -ss is relative to start_time (verify bug, now fixed). The old journal format VRUNDO01 is still accepted by undo.
-NEXT      Ali runs C1; then decide on copying 3.1.1 to "My Software" + installer, git, and which features (C list) to build.
+STATE     3.2.0 in the Workspace copy, committed as the second save point (first: b297a8e = 3.1.1). "My Software" copy still 3.1.0 and owns the right-click menu.
+CHANGED   renderer/index.html, styles.css, app.js (rewritten), new renderer/screens.js, new CHANGELOG.md; main.js, preload.js; package.json 3.2.0; READMEs; tests/fixtures.js, new tests/ui.js; new docs/ARCHITECTURE.md, UI-AUDIT.md, docs/ui-audit/ (before / after-group-a / after-group-b / after, compare.html).
+TESTS     node tests/ui.js: 22 passed. node tests/run.js: 27 passed. No test window came to the front in the final run; right-click menu entry unchanged.
+OPEN      Not seen automatically: Windows file pickers, the finish notification, a real drag from File Explorer, time-left on a long repair, "Copy path" (clipboard left alone), light/dark title-bar buttons (drawn by Windows). On checklist C2.
+          Update check and GitHub link are off until package.json gets "repository". Automatic update install and the branded installer need the build scripts.
+TRIED     Applying review fix 9 with a blanket replace broke start-up once (fixed; see Lessons).
+FINDINGS  Opus code review found 12 real bugs (3 older than this work: remembered mode re-selected in place, settings greying out the right-click switch, unescaped codec names) — all fixed. Codex fresh-eyes review: 4 changes taken, single-column small layout and Play-inside-the-result not taken.
+NEXT      Ali: C2, repo name, build scripts, redesign yes/no. Then release work in a fresh session.
 
 ## Log                       (append only, dated, real numbers; always last)
 - 2026-11-22 project file created. Found: Electron 38.8.6, app 3.1.0, bundled FFmpeg n7.1 (LGPL slim), Node 24.21 on PATH, WinGet ffmpeg on PATH. No git, no build scripts in folder. Full assessment written; 9 tests run (4 pass, 5 fail as listed).
 - 2026-11-22 3.1.1: fixed A1–A12 + small issues + interface problems (flat health map, check points by time with after-hole points, empty-state panel, Advanced fold, collapsible log, output name/folder, focus outlines, reduced motion, text contrast 4.0→5.0:1+, codec names). Also found and fixed: verify check points shifted by the file's start time. Tests 4/26 → 26/26. Backup at _backup/app-3.1.0-original.
+- 2026-12-02 UI audit (UI-AUDIT.md, 22 findings, 23 screenshots; real app run 14 times quietly). Save point b297a8e. 3.2.0: all findings applied in three groups, each re-run on the real exe. New tests/ui.js: 21/21. Engine 26/26. Helpers: Codex fresh-eyes x2, Opus code review x1 (12 bugs fixed). One incident: start-up crash showed error boxes during a test run (fixed, guarded).
+- 2026-12-02 (later) Ali's four follow-ups applied (space check, Advanced, hover tips, Settings button). Engine 27/27, UI 22/22. Committed as the second save point.

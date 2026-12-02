@@ -80,8 +80,13 @@ function spaceNeeded(r) {
     for (const t of r.tracks || []) if (t.kind === 'audio' && /AAC/i.test(t.codec || '')) pcm += (t.sampleRate || 48000) * 3 * (t.channels || 2) * ((r.recoveredMs || 0) / 1000);
     return 2 * r.size + 2 * pcm;
   }
-  return r.size;
+  // Data that was never written can't end up in the repaired copy, so only what is still in the file counts.
+  // 5% on top: a quick scan estimates the missing amount. (If it still runs short, the write stops and the partial copy is deleted.)
+  const present = Math.max(0, r.size - (r.zeroBytes || 0));
+  return Math.min(r.size, Math.ceil(present * 1.05));
 }
+/** analyze(), plus how much room the repaired copy needs, so the page can say so before Repair is pressed. */
+async function analyzeWithNeed(...args) { const r = await analyze(...args); r.spaceNeeded = spaceNeeded(r); return r; }
 
 const DOWNLOAD_MARKER = /\.(fdmdownload|part|crdownload|!ut|!qb|bc!|aria2|download)$/i;
 
@@ -565,4 +570,4 @@ async function pool(items, n, fn) {
   return out;
 }
 
-module.exports = { analyze, repair, verify, undo, driveInfo, defaultOutput, partialOf, spaceNeeded, hintsFromName, detectContainer, fmtTime, fmtBytes };
+module.exports = { analyze: analyzeWithNeed, repair, verify, undo, driveInfo, defaultOutput, partialOf, spaceNeeded, hintsFromName, detectContainer, fmtTime, fmtBytes };

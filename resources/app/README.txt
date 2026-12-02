@@ -1,10 +1,19 @@
-VideoRescue 3.1.1 — corrupted video repair
-=========================================
+VideoRescue 3.2.0 — repairs damaged and unfinished video files
+==============================================================
 
 Install with VideoRescue-Setup-3.1.0.exe (per-user, no admin rights; optional desktop shortcut and
 right-click menu), or unzip the portable version anywhere and run "VideoRescue.exe". Drop a damaged video on the window (or click "Choose file…"),
 review the diagnosis, then press "Repair video". The repaired copy is written next to
 the original as "<name>.repaired.mkv" — the damaged file is never modified.
+
+New in 3.2.0 (clearer, calmer window)
+  • Clear answers: a cancelled or failed repair now says plainly what happened and whether your original is safe.
+  • Result first: after a repair, the result and “Play repaired video” are at the top of the window.
+  • Plain words: technical terms are gone from the main screen; the details are one click away.
+  • Less disk space: a repair asks only for the room the repaired copy really needs, not the size of the damaged file.
+  • Light and dark: VideoRescue follows your Windows colour mode.
+  • Help and about (the ? button, or F1): a short tour, “What’s new”, and a check for updates.
+  • Shortcuts: Ctrl+O choose a file, Ctrl+Enter repair or play, Ctrl+, settings, F1 help.
 
 New in 3.1.1 (safety fixes)
   • The repaired copy can no longer be saved over the damaged original.

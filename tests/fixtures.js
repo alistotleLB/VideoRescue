@@ -24,7 +24,7 @@ function build() {
 }
 
 /** Fresh damaged copy in its own folder (so outputs never collide between tests). */
-function fresh(kind, sub) {
+function fresh(kind, sub, name) {
   const d = path.join(DIR, 'run', sub || kind + '-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6));
   fs.mkdirSync(d, { recursive: true });
   const src = n => path.join(DIR, n);
@@ -36,7 +36,11 @@ function fresh(kind, sub) {
     // MP4 whose start is destroyed, with an accidental Matroska cluster marker inside the media data
     f = path.join(d, 'badstart.mp4'); fs.copyFileSync(src('clean.mp4'), f); zero(f, 0, 40);   // ftyp + free gone, the mdat header survives
     const fd = fs.openSync(f, 'r+'); fs.writeSync(fd, Buffer.from([0x1F, 0x43, 0xB6, 0x75]), 0, 4, 5 * M); fs.closeSync(fd);
-  } else throw new Error('unknown fixture ' + kind);
+  } else if (kind === 'healthy') { f = path.join(d, 'healthy.mkv'); fs.copyFileSync(src('clean.mkv'), f); }
+  else if (kind === 'mp4-noindex') { f = path.join(d, 'noindex.mp4'); fs.copyFileSync(src('clean.mp4'), f); fs.truncateSync(f, fs.statSync(f).size - 5 * M); }   // index (at the end) never written
+  else if (kind === 'junk') { f = path.join(d, 'junk.mkv'); fs.writeFileSync(f, require('crypto').randomBytes(3 * M)); }
+  else throw new Error('unknown fixture ' + kind);
+  if (name) { const g = path.join(d, name); fs.renameSync(f, g); f = g; }
   return f;
 }
 

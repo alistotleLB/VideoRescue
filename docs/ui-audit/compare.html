@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VideoRescue: before and after</title>
+<style>
+  :root { --bg: #f4f5f6; --ink: #17202a; --ink-2: #52606d; --line: #cfd6dd; --card: #fff; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #111418; --ink: #e6edf3; --ink-2: #9aa7b6; --line: #2b3440; --card: #171c22; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 32px 24px 64px; background: var(--bg); color: var(--ink); font: 15px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+  main { max-width: 1500px; margin: 0 auto; }
+  h1 { font-size: 26px; margin: 0 0 4px; }
+  h2 { font-size: 18px; margin: 48px 0 4px; }
+  p { margin: 0 0 16px; color: var(--ink-2); max-width: 760px; }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 20px 0 0; }
+  .solo { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 16px; margin: 20px 0 0; }
+  figure { margin: 0; background: var(--card); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  figure img { display: block; width: 100%; height: auto; }
+  figcaption { padding: 8px 12px; font-size: 13px; color: var(--ink-2); border-top: 1px solid var(--line); }
+  figcaption b { color: var(--ink); }
+  .what { margin: 20px 0 -8px; font-weight: 600; }
+  @media (max-width: 900px) { .pair { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+<h1>VideoRescue: before and after</h1>
+<p>Left is version 3.1.1 as it was audited. Right is version 3.2.0 with all 22 findings applied. Every picture is the real app, photographed while it ran. Click a picture to see it full size.</p>
+
+<h2>The main task</h2>
+<div class="what">First screen (finding 21)</div>
+<div class="pair">
+  <figure><a href="before/01-first-screen.png"><img src="before/01-first-screen.png" alt="First screen before"></a><figcaption><b>Before.</b> A third of the window shows machinery before anything has happened.</figcaption></figure>
+  <figure><a href="after/01-first-screen.png"><img src="after/01-first-screen.png" alt="First screen after"></a><figcaption><b>After.</b> One job, one button, and the promise that the original is safe.</figcaption></figure>
+</div>
+<div class="what">A file has been checked (findings 6, 7, 9, 10, 17, 18)</div>
+<div class="pair">
+  <figure><a href="before/02-file-checked.png"><img src="before/02-file-checked.png" alt="File checked before"></a><figcaption><b>Before.</b> "3 holes" appears six times under five names; two more screens of boxes follow.</figcaption></figure>
+  <figure><a href="after/02-file-checked.png"><img src="after/02-file-checked.png" alt="File checked after"></a><figcaption><b>After.</b> Verdict, first picture and damage strip on one screen. Choices on the right, in the order you make them.</figcaption></figure>
+</div>
+<div class="what">After the repair (finding 5)</div>
+<div class="pair">
+  <figure><a href="before/04-repaired.png"><img src="before/04-repaired.png" alt="Repaired before"></a><figcaption><b>Before.</b> The result is at the bottom of the page; the big button says "Repair again".</figcaption></figure>
+  <figure><a href="after/04-repaired.png"><img src="after/04-repaired.png" alt="Repaired after"></a><figcaption><b>After.</b> The result takes the verdict's place at the top; the big button plays the repaired video.</figcaption></figure>
+</div>
+
+<h2>When things are not simple</h2>
+<div class="what">A cancelled repair (finding 1)</div>
+<div class="pair">
+  <figure><a href="before/12-after-cancel.png"><img src="before/12-after-cancel.png" alt="After cancel before"></a><figcaption><b>Before.</b> Only a red "!" in the list on the right. No message.</figcaption></figure>
+  <figure><a href="after/12-after-cancel.png"><img src="after/12-after-cancel.png" alt="After cancel after"></a><figcaption><b>After.</b> A plain sentence at the top: what happened, and that the original is safe.</figcaption></figure>
+</div>
+<div class="what">The file has gone missing (finding 2)</div>
+<div class="pair">
+  <figure><a href="before/10-error-file-missing.png"><img src="before/10-error-file-missing.png" alt="Missing file before"></a><figcaption><b>Before.</b> Programmer text, twice, and a badge stuck on "analysing…".</figcaption></figure>
+  <figure><a href="after/10-error-file-missing.png"><img src="after/10-error-file-missing.png" alt="Missing file after"></a><figcaption><b>After.</b> A plain reason and two next steps. Technical details are folded away.</figcaption></figure>
+</div>
+<div class="what">A recording that needs a sample clip (finding 3)</div>
+<div class="pair">
+  <figure><a href="before/08-needs-sample-clip.png"><img src="before/08-needs-sample-clip.png" alt="Needs a sample clip before"></a><figcaption><b>Before.</b> "Can be rebuilt", "not repairable" and "100% intact" at the same time.</figcaption></figure>
+  <figure><a href="after/08-needs-sample-clip.png"><img src="after/08-needs-sample-clip.png" alt="Needs a sample clip after"></a><figcaption><b>After.</b> One status everywhere, and the greyed button says why.</figcaption></figure>
+</div>
+<div class="what">A file that cannot be repaired (finding 4)</div>
+<div class="pair">
+  <figure><a href="before/09-cannot-repair.png"><img src="before/09-cannot-repair.png" alt="Cannot repair before"></a><figcaption><b>Before.</b> A red verdict above a fully green health map.</figcaption></figure>
+  <figure><a href="after/09-cannot-repair.png"><img src="after/09-cannot-repair.png" alt="Cannot repair after"></a><figcaption><b>After.</b> The verdict, what to try next, and nothing that contradicts it.</figcaption></figure>
+</div>
+<div class="what">A healthy file (finding 16)</div>
+<div class="pair">
+  <figure><a href="before/11-healthy-file.png"><img src="before/11-healthy-file.png" alt="Healthy file before"></a><figcaption><b>Before.</b> "No damage found", next to "repairable" and a loud Repair button.</figcaption></figure>
+  <figure><a href="after/11-healthy-file.png"><img src="after/11-healthy-file.png" alt="Healthy file after"></a><figcaption><b>After.</b> "No damage found", and a quiet "Rebuild anyway".</figcaption></figure>
+</div>
+
+<h2>Window sizes and keyboard</h2>
+<div class="what">Smallest window with a very long file name (finding 11)</div>
+<div class="pair">
+  <figure><a href="before/17-small-window-long-name.png"><img src="before/17-small-window-long-name.png" alt="Small window before"></a><figcaption><b>Before.</b> The name is cut to "2026-10…".</figcaption></figure>
+  <figure><a href="after/17-small-window-long-name.png"><img src="after/17-small-window-long-name.png" alt="Small window after"></a><figcaption><b>After.</b> The name keeps its room; hovering shows it in full.</figcaption></figure>
+</div>
+<div class="what">Ultrawide screen (finding 12)</div>
+<div class="pair">
+  <figure><a href="before/21-ultrawide-repaired.png"><img src="before/21-ultrawide-repaired.png" alt="Ultrawide before"></a><figcaption><b>Before.</b> Everything stretches to fill 2560 pixels.</figcaption></figure>
+  <figure><a href="after/21-ultrawide-repaired.png"><img src="after/21-ultrawide-repaired.png" alt="Ultrawide after"></a><figcaption><b>After.</b> The working column stays readable and centred.</figcaption></figure>
+</div>
+<div class="what">Settings with the keyboard (finding 13)</div>
+<div class="pair">
+  <figure><a href="before/13-settings-keyboard-focus-behind.png"><img src="before/13-settings-keyboard-focus-behind.png" alt="Settings keyboard before"></a><figcaption><b>Before.</b> Tab walks through the controls behind the dialog (outline bottom right).</figcaption></figure>
+  <figure><a href="after/13-settings-keyboard.png"><img src="after/13-settings-keyboard.png" alt="Settings keyboard after"></a><figcaption><b>After.</b> The keyboard stays inside the dialog. Ctrl+, opens it, Escape closes it.</figcaption></figure>
+</div>
+
+<h2>New in 3.2.0</h2>
+<div class="solo">
+  <figure><a href="after/25-tour-step-1.png"><img src="after/25-tour-step-1.png" alt="Tour, step 1"></a><figcaption><b>First-run tour</b> (finding 8). Three steps on a fresh install, with Next, Back and Skip.</figcaption></figure>
+  <figure><a href="after/27-tour-on-a-file.png"><img src="after/27-tour-on-a-file.png" alt="Tour on a file"></a><figcaption><b>Tour, second half.</b> Four steps the first time a file has been checked.</figcaption></figure>
+  <figure><a href="after/28-whats-new.png"><img src="after/28-whats-new.png" alt="What's new"></a><figcaption><b>What's new</b> (finding 8). Shown once after an update, never on a fresh install.</figcaption></figure>
+  <figure><a href="after/29-about-update-available.png"><img src="after/29-about-update-available.png" alt="About with an update available"></a><figcaption><b>About</b> (finding 8), with a pretend update to show the update status. The GitHub row appears once the page exists.</figcaption></figure>
+  <figure><a href="after/30-about.png"><img src="after/30-about.png" alt="About today"></a><figcaption><b>About as it is today</b>, before the first public release.</figcaption></figure>
+  <figure><a href="after/33-light-repaired.png"><img src="after/33-light-repaired.png" alt="Light mode"></a><figcaption><b>Light mode</b> (finding 8). The app follows the Windows colour mode.</figcaption></figure>
+  <figure><a href="after/32-light-file-checked.png"><img src="after/32-light-file-checked.png" alt="Light mode, file checked"></a><figcaption><b>Light mode</b>, a checked file.</figcaption></figure>
+  <figure><a href="after/35-close-while-working.png"><img src="after/35-close-while-working.png" alt="Closing while working"></a><figcaption><b>Closing mid-repair</b> (finding 14). The app's own question instead of a Windows message box.</figcaption></figure>
+  <figure><a href="after/07b-undo-question.png"><img src="after/07b-undo-question.png" alt="Undo question"></a><figcaption><b>Undo</b> (finding 22). One clear question; the safe answer has the keyboard.</figcaption></figure>
+  <figure><a href="after/24-pointing-at-a-hole.png"><img src="after/24-pointing-at-a-hole.png" alt="Pointing at a hole"></a><figcaption><b>Damage strip</b> (findings 18, 20). Holes are striped as well as red; pointing at one says where it is.</figcaption></figure>
+  <figure><a href="after/14-dragging-a-file-over.png"><img src="after/14-dragging-a-file-over.png" alt="Dragging a file over"></a><figcaption><b>Dragging in another file</b> (finding 15). The window now shows where it will land.</figcaption></figure>
+</div>
+</main>
+</body>
+</html>

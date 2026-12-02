@@ -7,185 +7,266 @@
 <link rel="stylesheet" href="styles.css">
 </head>
 <body class="empty">
-<header class="titlebar">
+<header class="titlebar" id="titlebar">
   <div class="brand">
     <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
       <rect x="3" y="6" width="26" height="20" rx="4" fill="none" stroke="currentColor" stroke-width="2"/>
       <path d="M3 11h26M3 21h26" stroke="currentColor" stroke-width="1.4" opacity=".45"/>
       <path d="M7 16h5l2-4 3 8 2-4h6" fill="none" stroke="var(--accent)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
     </svg>
-    <span class="name">Video<b>Rescue</b></span>
-    <span class="tag">corrupted video repair</span>
+    <span class="name">VideoRescue</span>
   </div>
-  <button class="tb-btn" id="settingsBtn" title="Settings" aria-label="Settings">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
-  </button>
+  <div class="tb-actions">
+    <button class="tb-pill hidden" id="updPill">Update available</button>
+    <button class="tb-btn" id="helpBtn" title="Help and about (F1)" aria-label="Help and about">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M9.6 9.4a2.5 2.5 0 1 1 3.6 2.3c-.8.5-1.2 1-1.2 2"/><path d="M12 17v.01"/></svg>
+    </button>
+    <button class="tb-btn" id="settingsBtn" title="Settings (Ctrl+,)" aria-label="Settings">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+    </button>
+  </div>
 </header>
 
-<main class="layout">
+<main class="layout" id="main">
   <section class="workspace" id="workspace">
-    <!-- empty state -->
+    <!-- first screen -->
     <div class="drop" id="drop">
       <div class="drop-inner">
         <svg class="drop-art" viewBox="0 0 220 120" aria-hidden="true">
-          <defs><linearGradient id="g1" x1="0" x2="1"><stop offset="0" stop-color="var(--accent)" stop-opacity=".9"/><stop offset="1" stop-color="var(--accent-2)" stop-opacity=".9"/></linearGradient></defs>
-          <rect x="10" y="20" width="200" height="80" rx="10" fill="none" stroke="var(--line-strong)" stroke-width="2"/>
-          <g fill="var(--line-strong)">
+          <rect x="10" y="20" width="200" height="80" rx="8" fill="none" stroke="var(--outline)" stroke-width="2"/>
+          <g fill="var(--outline)">
             <rect x="18" y="26" width="10" height="7" rx="2"/><rect x="38" y="26" width="10" height="7" rx="2"/><rect x="58" y="26" width="10" height="7" rx="2"/><rect x="78" y="26" width="10" height="7" rx="2"/>
             <rect x="152" y="26" width="10" height="7" rx="2"/><rect x="172" y="26" width="10" height="7" rx="2"/><rect x="192" y="26" width="10" height="7" rx="2"/>
             <rect x="18" y="87" width="10" height="7" rx="2"/><rect x="38" y="87" width="10" height="7" rx="2"/><rect x="58" y="87" width="10" height="7" rx="2"/><rect x="78" y="87" width="10" height="7" rx="2"/>
             <rect x="152" y="87" width="10" height="7" rx="2"/><rect x="172" y="87" width="10" height="7" rx="2"/><rect x="192" y="87" width="10" height="7" rx="2"/>
           </g>
           <path d="M98 20 l10 22 -12 16 14 20 -8 22" fill="none" stroke="var(--bad)" stroke-width="2" stroke-dasharray="3 4"/>
-          <path d="M30 60h40l10-16 14 32 12-24 10 8h74" fill="none" stroke="url(#g1)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M30 60h40l10-16 14 32 12-24 10 8h74" fill="none" stroke="var(--accent)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
         </svg>
         <h1>Drop a damaged video here</h1>
-        <p>Unfinished downloads, broken copies, files with a destroyed header or holes in the middle.</p>
-        <button class="btn primary" id="browse">Choose file…</button>
-        <div class="formats">
-          <span class="chip strong">MKV · deep rebuild</span>
-          <span class="chip">H.264 decoder-config recovery</span>
-          <span class="chip">MP4 · MOV · AVI · TS salvage</span>
-        </div>
+        <p>Unfinished downloads, recordings that were cut off, and files damaged while copying.</p>
+        <button class="btn primary" id="browse" title="Choose file… (Ctrl+O)">Choose file…</button>
+        <p class="reassure">Your original file is never changed unless you choose that.</p>
+        <p class="formats">Works with MKV, MP4, MOV, AVI and TS files.</p>
       </div>
     </div>
 
-    <!-- file view -->
+    <!-- one file -->
     <div class="file-view hidden" id="fileView">
-      <div class="card file-head">
+      <div class="file-head" id="fileHead">
         <div class="file-icon" id="fileIcon">MKV</div>
         <div class="file-meta">
           <div class="file-name" id="fileName"></div>
           <div class="file-path" id="filePath"></div>
         </div>
         <div class="file-badges" id="fileBadges"></div>
-        <button class="btn ghost small" id="changeFile">Change</button>
+        <button class="btn ghost" id="changeFile" title="Choose another file… (Ctrl+O)">Choose another file…</button>
+      </div>
+
+      <div class="notice hidden" id="notice"><span id="noticeText"></span><button class="link" id="noticeClose">Dismiss</button></div>
+
+      <!-- after a repair this takes the place of the verdict below -->
+      <div class="card result hidden" id="resultCard">
+        <div class="result-head">
+          <div class="mark" id="resultIcon"></div>
+          <div class="result-words">
+            <h2 class="verdict" id="resultTitle"></h2>
+            <div class="verdict-sub" id="resultSub"></div>
+          </div>
+          <button class="btn danger hidden" id="undoBtn">Undo the repair…</button>
+        </div>
+        <div class="checks-block" id="checksBlock">
+          <div class="sec-title">Checked at these moments</div>
+          <div class="filmstrip" id="filmstrip"></div>
+        </div>
+        <div class="damage-list" id="damageList"></div>
+        <details class="tech" id="wasWrong"><summary>What was wrong</summary><div class="was-wrong" id="wasWrongBody"></div></details>
       </div>
 
       <div class="card summary" id="summaryCard">
-        <div class="sum-head">
-          <div class="sum-icon" id="sumIcon"></div>
-          <div>
-            <div class="sum-title" id="sumTitle">Checking the file…</div>
-            <div class="sum-sub" id="sumSub">This usually takes a few seconds.</div>
+        <div class="sum-main">
+          <div class="sum-head">
+            <div class="mark" id="sumIcon"></div>
+            <div>
+              <h2 class="verdict" id="sumTitle">Checking the file…</h2>
+              <div class="verdict-sub" id="sumSub">This usually takes a few seconds.</div>
+            </div>
           </div>
+          <ul class="facts" id="sumFacts"></ul>
+          <div class="sum-actions" id="sumActions"></div>
+          <div id="sumExtra"></div>
         </div>
-        <ul class="facts" id="sumFacts"></ul>
-        <div class="sum-actions" id="sumActions"></div>
+        <figure class="sum-preview" id="previewCard">
+          <div class="preview" id="preview"><div class="ph">checking…</div></div>
+          <figcaption>First picture that could be read</figcaption>
+        </figure>
       </div>
 
-      <div class="card" id="healthCard">
-        <div class="card-title"><span>File health map</span><span class="hint" id="mapHint">each column = 1/600 of the file</span></div>
-        <div class="map-wrap"><canvas id="healthMap" height="64"></canvas><div class="map-axis"><span>start</span><span id="axisMid"></span><span id="axisEnd"></span></div></div>
-        <div class="stats" id="stats"></div>
-      </div>
-
-      <div class="grid2">
-        <div class="card" id="issuesCard">
-          <div class="card-title"><span>Diagnosis</span></div>
-          <ul class="issues" id="issues"><li class="muted">Analysing…</li></ul>
+      <section class="strip" id="healthCard">
+        <div class="sec-title"><span>Where the damage is</span><span class="hint" id="mapHint"></span></div>
+        <div class="map-wrap">
+          <canvas id="healthMap" height="56" role="img" aria-label="Damage map"></canvas>
+          <div class="map-tip hidden" id="mapTip"></div>
+          <div class="map-axis"><span>Start of the file</span><span id="axisEnd"></span></div>
         </div>
-        <div class="card preview-card" id="previewCard">
-          <div class="card-title"><span>First recovered frame</span></div>
-          <div class="preview" id="preview"><div class="ph">test decode pending</div></div>
-        </div>
-      </div>
+      </section>
 
-      <div class="card" id="tracksCard">
-        <div class="card-title"><span>Tracks</span><span class="hint" id="tracksHint"></span></div>
-        <div class="tracks" id="tracks"></div>
-      </div>
-
-      <div class="card result hidden" id="resultCard">
-        <div class="result-head">
-          <div class="result-icon" id="resultIcon"></div>
-          <div>
-            <div class="result-title" id="resultTitle"></div>
-            <div class="result-sub" id="resultSub"></div>
-          </div>
-          <div class="result-actions">
-            <button class="btn primary" id="playBtn">Play</button>
-            <button class="btn ghost" id="folderBtn">Show in folder</button>
-            <button class="btn danger hidden" id="undoBtn">Undo</button>
-          </div>
+      <details class="fold" id="detailsFold">
+        <summary>Details</summary>
+        <div class="fold-body">
+          <div class="sec-title">What was found</div>
+          <ul class="issues" id="issues"><li class="muted">Checking…</li></ul>
+          <div class="sec-title"><span>Picture and sound tracks</span><span class="hint" id="tracksHint"></span></div>
+          <div class="tracks" id="tracks"></div>
         </div>
-        <div class="checkline" id="checkline"></div>
-        <div class="filmstrip" id="filmstrip"></div>
-        <div class="damage-list" id="damageList"></div>
-      </div>
+      </details>
     </div>
   </section>
 
-  <aside class="panel">
-    <div class="panel-section">
-      <div class="panel-title">Pipeline</div>
+  <aside class="panel" id="panel">
+    <details class="panel-section progress" id="progressFold">
+      <summary><span class="sec-title">Progress</span><span class="prog-line" id="progLine"></span></summary>
       <ol class="steps" id="steps"></ol>
-    </div>
+    </details>
 
     <div class="panel-section" id="optionsSection">
-      <div class="panel-title">Repair mode</div>
+      <div class="sec-title">Repair mode</div>
       <div class="modes" id="modes">
-        <label class="mode"><input type="radio" name="mode" value="rebuild" checked>
-          <span><b>New repaired copy</b><small>Safe — the original is untouched. Speed depends on your disks.</small></span></label>
-        <label class="mode" id="modeInplace"><input type="radio" name="mode" value="inplace">
-          <span><b>Repair in place <em class="chip strong">fastest</em></b><small id="inplaceNote">Patches the original file in seconds. An undo journal is saved next to it.</small></span></label>
+        <label class="mode" data-tip="Safe: the original is not touched. Speed depends on your disks."><input type="radio" name="mode" value="rebuild" checked>
+          <span><b>New repaired copy</b></span><i class="info" aria-hidden="true"></i></label>
+        <label class="mode" id="modeInplace" data-tip="Fastest: patches the original file in seconds. An undo file is saved next to it, so you can go back."><input type="radio" name="mode" value="inplace">
+          <span><b>Repair in place</b><small class="hidden" id="inplaceNote"></small></span><i class="info" aria-hidden="true"></i></label>
       </div>
       <div id="outBlock">
-        <div class="panel-title sub">Output</div>
+        <div class="sec-title sub">Save as</div>
         <div class="out-path" id="outPath">—</div>
-        <button class="btn ghost small" id="changeOut" disabled>Change location…</button>
+        <button class="btn ghost" id="changeOut" disabled>Save somewhere else…</button>
         <div class="drive-tip hidden" id="driveTip"></div>
       </div>
-      <label class="check"><input type="checkbox" id="optTrim" checked><span>Start at the first clean keyframe</span></label>
-      <label class="check"><input type="checkbox" id="optKeep"><span>Keep damaged frames after holes</span></label>
-      <div class="muted small gpu-note">More footage survives, with smearing until the next keyframe. Off = playback skips cleanly to the next intact keyframe.</div>
-      <details class="advanced"><summary>Advanced</summary>
-        <label class="check"><input type="checkbox" id="optGpu"><span>Use the GPU for verification decoding</span></label>
-        <div class="muted small gpu-note">Rarely faster for 1080p; it can help with 4K/HEVC, but GPU decoders hide some errors.</div>
+      <label class="check"><input type="checkbox" id="optTrim" checked><span>Start at the first clean picture</span></label>
+      <label class="check" data-tip="More footage survives, but the picture smears for a moment after each hole. Off: playback jumps cleanly past each hole."><input type="checkbox" id="optKeep"><span>Keep damaged frames after holes</span><i class="info" aria-hidden="true"></i></label>
+    </div>
+
+    <details class="panel-section advanced" id="advancedFold">
+      <summary><span class="sec-title">Advanced</span></summary>
+      <div id="advOptions">
+        <label class="check" data-tip="Rarely faster for 1080p video. It can help with 4K, but it can also miss some errors."><input type="checkbox" id="optGpu"><span>Use the graphics card to check the result</span><i class="info" aria-hidden="true"></i></label>
+        <div class="ref">
+          <div class="ref-label" id="refLabel" data-tip="A healthy video from the same camera or the same source lets VideoRescue copy its exact settings.">Sample clip <span class="muted">(optional)</span><i class="info" aria-hidden="true"></i></div>
+          <div class="ref-row"><span class="ref-name" id="refName">None chosen</span>
+            <span class="ref-btns"><button class="btn ghost hidden" id="clearRef">Remove</button><button class="btn ghost" id="pickRef">Choose…</button></span></div>
+        </div>
+      </div>
+      <details class="log-section">
+        <summary>Technical log</summary>
+        <pre class="log" id="log"></pre>
+        <button class="btn ghost" id="copyLog">Copy the log</button>
       </details>
-      <div class="ref">
-        <div class="ref-label">Reference file <span class="muted">(optional)</span></div>
-        <div class="ref-row"><span class="ref-name" id="refName">none — codec setup is reconstructed</span>
-          <span class="ref-btns"><button class="btn ghost small hidden" id="clearRef">Remove</button><button class="btn ghost small" id="pickRef">Choose…</button></span></div>
-        <div class="muted small">A healthy file from the same camera or release lets VideoRescue copy its exact track setup.</div>
+    </details>
+
+    <div class="panel-section actions">
+      <div class="work hidden" id="workBlock">
+        <div class="work-label" id="workLabel">Working…</div>
+        <div class="bar big"><i id="workBar"></i></div>
+        <div class="work-row"><span class="work-info" id="workInfo"></span><button class="btn" id="cancelBtn">Cancel</button></div>
+      </div>
+      <button class="btn primary big" id="mainBtn" disabled title="Ctrl+Enter">Repair video</button>
+      <div class="main-why hidden" id="mainWhy"></div>
+      <div class="after-actions hidden" id="afterActions">
+        <button class="btn ghost" id="folderBtn">Show in folder</button>
+        <button class="btn ghost" id="againBtn">Repair again with other options</button>
       </div>
     </div>
 
-    <div class="panel-section actions">
-      <button class="btn primary big" id="mainBtn" disabled>Repair video</button>
-      <button class="btn danger small hidden" id="cancelBtn">Cancel</button>
-    </div>
-
-    <details class="panel-section log-section">
-      <summary class="panel-title"><span>Engine log</span><button class="link" id="copyLog">copy</button></summary>
-      <pre class="log" id="log"></pre>
-    </details>
-    <div class="footer muted small" id="footer"></div>
   </aside>
 </main>
+
+<div class="drop-over hidden" id="dropOver"><div id="dropOverText">Drop to open this video</div></div>
+<div class="ctx hidden" id="ctxMenu" role="menu"></div>
+<div class="tip hidden" id="tip" role="tooltip"></div>
+<div class="sr-only" id="announce" role="status" aria-live="polite"></div>
+
+<!-- Settings -->
 <div class="modal-back hidden" id="settingsModal">
-  <div class="modal" role="dialog" aria-labelledby="setTitle">
-    <div class="modal-head"><h2 id="setTitle">Settings</h2><button class="tb-btn" id="closeSettings" aria-label="Close">✕</button></div>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="setTitle">
+    <div class="modal-head"><h2 id="setTitle">Settings</h2><button class="tb-btn" id="closeSettings" aria-label="Close" title="Close (Esc)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
     <div class="set-row">
       <div><b>Save repaired videos</b><small>Where new repaired copies go by default.</small></div>
       <div class="seg" id="outPref"><button data-v="same">Next to the original</button><button data-v="folder">In a folder…</button></div>
     </div>
-    <div class="set-folder muted small" id="outFolderText"></div>
+    <div class="set-folder" id="outFolderText"></div>
     <div class="set-row">
       <div><b>Right-click menu</b><small>Adds “Repair with VideoRescue” to video files in File Explorer. On Windows 11 it’s under “Show more options”.</small></div>
-      <label class="switch"><input type="checkbox" id="setContext"><span></span></label>
+      <label class="switch"><input type="checkbox" id="setContext" aria-label="Right-click menu"><span></span></label>
     </div>
     <div class="set-row">
       <div><b>Notify me when a repair finishes</b><small>A Windows notification and a flashing taskbar button when you’re in another app.</small></div>
-      <label class="switch"><input type="checkbox" id="setNotify"><span></span></label>
+      <label class="switch"><input type="checkbox" id="setNotify" aria-label="Notify me when a repair finishes"><span></span></label>
     </div>
     <div class="set-row last">
-      <div><b>Your repair options are remembered</b><small>Repair mode, keyframe and GPU choices, window size and last folder are restored next time.</small></div>
-      <button class="btn ghost small" id="resetSettings">Reset</button>
+      <div><b>Reset repair options</b><small>Repair mode and the other repair choices are remembered between runs. This puts them back to how they started.</small></div>
+      <button class="btn ghost" id="resetSettings">Reset…</button>
     </div>
-    <div class="muted small" id="setStatus"></div>
+    <div class="set-status" id="setStatus"></div>
   </div>
 </div>
+
+<!-- About -->
+<div class="modal-back hidden" id="aboutModal">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="aboutTitle">
+    <div class="modal-head"><h2 id="aboutTitle">About VideoRescue</h2><button class="tb-btn" id="closeAbout" aria-label="Close" title="Close (Esc)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+    <div class="about-top">
+      <img src="icon.png" alt="" width="56" height="56">
+      <div><div class="about-name">VideoRescue</div><div class="about-ver" id="aboutVersion"></div><div class="about-line">Repairs damaged and unfinished video files.</div></div>
+    </div>
+    <div class="set-row stack">
+      <div><b>Updates</b><small id="updStatus" role="status">Not checked yet.</small></div>
+      <div class="row-btns"><button class="btn ghost hidden" id="updNotes">See what’s new</button><button class="btn primary hidden" id="updGet">Get the update</button><button class="btn ghost" id="updCheck">Check for updates</button></div>
+    </div>
+    <div class="set-row">
+      <div><b>What’s new</b><small id="aboutNewsText"></small></div>
+      <button class="btn ghost" id="aboutNews">See what’s new</button>
+    </div>
+    <div class="set-row">
+      <div><b>Tour</b><small>A short walk through the main controls.</small></div>
+      <button class="btn ghost" id="aboutTour">Show the tour</button>
+    </div>
+    <div class="set-row" id="aboutRepoRow">
+      <div><b>VideoRescue on GitHub</b><small>Downloads, help and the source code.</small></div>
+      <button class="btn ghost" id="aboutRepo">Open the GitHub page</button>
+    </div>
+    <div class="about-foot">Created by Ali Chehade Farhat</div>
+  </div>
+</div>
+
+<!-- What's new (this version, or an update that is available) -->
+<div class="modal-back hidden" id="newsModal">
+  <div class="modal small" role="dialog" aria-modal="true" aria-labelledby="newsTitle">
+    <h2 id="newsTitle"></h2>
+    <ul class="news" id="newsList"></ul>
+    <div class="modal-buttons"><button class="btn ghost hidden" id="newsLink">See it on GitHub</button><button class="btn primary" id="newsOk">OK</button></div>
+  </div>
+</div>
+
+<!-- first-run tour -->
+<div class="tour-layer hidden" id="tourLayer">
+  <div class="tour-ring" id="tourRing"></div>
+  <div class="tour-card" id="tourCard" role="dialog" aria-modal="true" aria-labelledby="tourText">
+    <p id="tourText"></p>
+    <div class="tour-row"><span class="tour-count" id="tourCount"></span>
+      <span class="row-btns"><button class="btn ghost" id="tourSkip">Skip the tour</button><button class="btn ghost" id="tourBack">Back</button><button class="btn primary" id="tourNext">Next</button></span></div>
+  </div>
+</div>
+
+<!-- the app's own question / message box -->
+<div class="modal-back hidden" id="askModal">
+  <div class="modal small" role="alertdialog" aria-modal="true" aria-labelledby="askTitle" aria-describedby="askText">
+    <h2 id="askTitle"></h2>
+    <p id="askText"></p>
+    <div class="modal-buttons"><button class="btn ghost" id="askCancel"></button><button class="btn primary" id="askOk"></button></div>
+  </div>
+</div>
+<script src="screens.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

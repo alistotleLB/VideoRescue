@@ -2,6 +2,16 @@
 
 Date: 2 December 2026. Nothing in the app was changed for this audit.
 
+> **Status, later the same day:** you approved all findings ("apply all"). They were applied in version 3.2.0, in three groups, with the real app re-run after each. Before and after pictures side by side: [docs/ui-audit/compare.html](docs/ui-audit/compare.html).
+>
+> What is different from the plan below, or still open:
+> - **Finding 8, updates:** the app now checks for a new version, shows "Update available" in the title bar, lets you read what's new first, and "Get the update" opens the download page. Installing the update automatically ("Restart to update") is not built: it needs the build and installer scripts, which are not in this folder. The update check and the GitHub link switch on once the GitHub page's name is set.
+> - **Finding 14:** the two Windows message boxes are replaced. The Windows notification when a repair finishes is unchanged (it has an off switch in Settings); say if you want it replaced by something inside the window.
+> - **Finding 15:** the time-remaining readout is built but was not seen on a long repair, because the test videos finish in under a second.
+> - **Finding 20:** "Copy path" in the right-click menu was not clicked by the tests, to leave your clipboard alone.
+> - **Section 5 (the redesign)** was not part of the findings and was not done.
+> - A second outside review of the new screens led to four more small changes: the row of check marks was merged into the pictures (one mark and one time each), the repair choices step aside once the video is repaired, the damage strip hides when there are no holes to show on a damaged file, and long file names get two lines.
+
 ## How to read this
 
 - **Seen running** means I watched it happen in the real app (the build in this folder), run invisibly in the background so nothing came to the front of your screen.

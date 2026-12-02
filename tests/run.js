@@ -203,6 +203,15 @@ test('space needed for a camera rebuild counts the temporary copy and PCM audio'
   assert(need >= 2e9 + 1e9, 'need ' + need);
 });
 
+test('space needed for a new copy counts only the data that is still in the file', async () => {
+  const mostlyMissing = R.spaceNeeded({ plan: 'mkv', size: 28e9, zeroBytes: 27.3e9 });
+  assert(mostlyMissing < 1e9 && mostlyMissing >= 0.7e9, 'mostly-missing file needs ' + mostlyMissing);
+  assert(R.spaceNeeded({ plan: 'mkv', size: 5e9, zeroBytes: 0 }) === 5e9, 'a complete file needs its own size, never more');
+  assert(R.spaceNeeded({ plan: 'remux', size: 5e9 }) === 5e9, 'no scan figure: fall back to the whole size');
+  const f = fx.fresh('holes'); const r = await R.analyze(f);
+  assert(r.spaceNeeded > 0 && r.spaceNeeded < r.size, 'the report carries the figure: ' + r.spaceNeeded + ' of ' + r.size);
+});
+
 // ---------------------------------------------------------------- runner
 (async () => {
   const filter = process.argv[2];

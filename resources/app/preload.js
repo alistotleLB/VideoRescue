@@ -27,4 +27,8 @@ contextBridge.exposeInMainWorld('vr', {
   setBusy: b => ipcRenderer.send('busy', b),
   taskbar: (v, mode) => ipcRenderer.send('taskbar', v, mode),
   notify: (title, body, isError) => ipcRenderer.send('notify', title, body, isError),
+  onConfirmClose: fn => ipcRenderer.on('confirm-close', () => fn()),
+  closeConfirmed: () => ipcRenderer.send('close-confirmed'),
+  checkUpdates: () => ipcRenderer.invoke('check-updates'),
+  openExternal: url => ipcRenderer.invoke('open-external', url),
 });
