@@ -200,7 +200,7 @@ check('result-on-top', async t => {
   await a.open(fx.fresh('holes', null, 'Harbour interview - camera A.mkv'));
   const before = await a.ev(`document.querySelector('.workspace').scrollHeight <= document.querySelector('.workspace').clientHeight + 2`);
   t.ok(before, 'file, verdict and damage strip fit one screen at 1280×860 without scrolling');
-  t.ok(/Checked · ready to repair/.test(await a.ev(`document.getElementById('progLine').textContent`)) && !(await a.ev(`document.getElementById('progressFold').open`)), 'progress is one quiet line when idle');
+  t.ok(/Ready to repair/.test(await a.ev(`document.getElementById('progLine').textContent`)) && !(await a.ev(`document.getElementById('progressFold').open`)), 'progress is one quiet line when idle');
   await a.repair();
   t.ok(await a.ev(`document.getElementById('resultCard').getBoundingClientRect().top < document.getElementById('healthCard').getBoundingClientRect().top`), 'the result sits above the damage strip');
   t.ok(!(await a.ev(visible('#summaryCard'))), 'the old verdict is folded away');
@@ -273,6 +273,24 @@ check('tips-and-advanced', async t => {
   const b = await launch(); t.app2 = b;
   await b.open(fx.fresh('mp4-noindex', null, 'Drone flight over the coast.mp4'));
   t.ok(await b.ev(`document.getElementById('advancedFold').open`) && /needed for this file/.test(await b.text()), 'when a sample clip is needed, Advanced opens by itself');
+});
+
+check('side-panel', async t => {
+  const a = await launch(); t.app = a;
+  await a.open(fx.fresh('holes', null, 'Harbour interview - camera A.mkv'));
+  const panel = await a.ev(`document.getElementById('panel').innerText`);
+  t.ok(/^Repair settings/.test(panel.trim()), 'the panel has its title');
+  t.ok(['Repair mode', 'Create repaired copy', 'Repair in place', 'Output file', 'Change…', 'Recovery options', 'Advanced'].every(w => panel.includes(w)), 'headings and choices as in the agreed design');
+  t.ok(await a.ev(`document.querySelector('#progLine .sdot.good') && /Ready to repair/.test(document.getElementById('progLine').textContent)`), 'status says "Ready to repair" with a green dot');
+  t.ok(await a.ev(`(() => { const m = document.querySelectorAll('label.mode'); return m[1].getBoundingClientRect().top - m[0].getBoundingClientRect().bottom <= 0; })()`), 'the two repair modes are one joined box');
+  t.ok(await a.ev(`(() => { const d = document.querySelector('.out-dir').getBoundingClientRect(), b = document.getElementById('changeOut').getBoundingClientRect(); return Math.abs((d.top + d.bottom) / 2 - (b.top + b.bottom) / 2) < 8 && /…/.test(document.querySelector('.out-dir').textContent); })()`), 'the shortened folder sits beside "Change…"');
+  t.ok(await a.ev(`innerHeight - document.getElementById('mainBtn').getBoundingClientRect().bottom < 24`), 'the Repair button is pinned to the bottom of the panel');
+  await a.shot('38-side-panel');
+  await a.ev(`document.getElementById('advancedFold').open = true`); await sleep(200);
+  await a.shot('39-side-panel-advanced');
+  await a.repair();
+  t.ok(/^Repaired video/.test((await a.ev(`document.getElementById('panel').innerText`)).trim()), 'after a repair the panel is titled "Repaired video"');
+  await a.shot('40-side-panel-repaired');
 });
 
 check('scaling-and-maximized', async t => {

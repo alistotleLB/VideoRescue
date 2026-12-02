@@ -6,7 +6,7 @@ Read this before doing anything. Claude updates it at the end of every session.
 A Windows desktop app that repairs damaged or unfinished video files (MKV rebuild, lost-index MP4/MOV, salvage of other containers) without touching the original unless asked.
 
 ## Current state            (rewritten every session, 15 lines max)
-Works:   v3.2.0 in this folder (Workspace copy). All 22 findings of UI-AUDIT.md applied: honest cancel/error/needs-sample/can't-repair screens, plain words, result on top with "Play repaired video", calmer first screen, own dialogs, keyboard, light + dark, About, first-run tour, What's new, update check. Plus Ali's four follow-ups (N-005): free-space check counts only data still in the file, sample clip + technical log under Advanced, explanations as hover tips, old two-way button look in Settings. 27/27 engine tests and 22/22 UI checks pass on the real exe, run quietly. Saved as the second save point.
+Works:   v3.2.0 in this folder (Workspace copy). All 22 findings of UI-AUDIT.md applied: honest cancel/error/needs-sample/can't-repair screens, plain words, result on top with "Play repaired video", calmer first screen, own dialogs, keyboard, light + dark, About, first-run tour, What's new, update check. Plus Ali's four follow-ups (N-005): free-space check counts only data still in the file, sample clip + technical log under Advanced, explanations as hover tips, old two-way button look in Settings. Right panel rebuilt to Ali's own mockup (N-006), not yet committed. 27/27 engine tests and 23/23 UI checks pass on the real exe, run quietly. Second save point = 3d02025 (before the panel rebuild).
 Broken:  nothing known.
 Not done: automatic install of updates ("Restart to update"), branded installer, GitHub page (README, screenshots with real footage), the time-based "repair strip" redesign; older feature list (batch queue, full-file check, video-only MP4 rebuild, report export, Electron upgrade).
 Next:    Ali runs checklist C2; says the GitHub repository name (switches on the update check and the GitHub link in About); says where the build/installer scripts are. Then the release work (desktop-release + github-readme skills).
@@ -47,6 +47,7 @@ Out (for now): the installer (VideoRescue-Setup-3.1.0.exe) — its script is not
 - (3.2.0) Version 3.2.0, CHANGELOG.md inside resources/app (the one source for "What's new").
 - (3.2.0, Ali 2026-12-02) Space needed for a new copy = the data still in the file (size minus the missing amount) + 5%, plus the usual 256 MB margin; the camera-rebuild plan is unchanged. Why: a 28 GB file with most of it missing repaired to 700 MB but was refused on a drive with 15 GB free. If the estimate ever runs short, the write stops, the partial copy is deleted and the page says the drive ran out of space.
 - (3.2.0, Ali 2026-12-02) Side-panel explanations are hover/focus tips (`data-tip`, small "i" mark); the reason an option is unavailable stays visible. Sample clip and Technical log live under Advanced, which opens by itself when a sample clip is needed. Settings keeps its explanations and the earlier teal two-way button.
+- (3.2.0, Ali 2026-12-02) The right panel follows Ali's mockup (docs/ui-audit/panel-mockup.webp): title "Repair settings", status with a coloured dot, 16 px headings, inset dividers, the two repair modes as one joined box, "Output file" with a shortened folder beside "Change…", "Recovery options", Advanced, and the main button pinned to the bottom. Kept from before, on purpose: the words "holes" and "graphics card" (the mockup says "gaps" and "GPU"), the "i" on Sample clip, Advanced closed by default. After a repair the buttons move up under the status, next to the result.
 
 ## Design direction
 Current look kept (no redesign agreed): dark neutral surfaces with a light twin that follows Windows; teal only for actions and selection, green/amber/red only for status; Segoe UI Variable (system font, Windows-only app) with Cascadia Mono for paths; sizes 12/13/14/16/20, weights 400/600, one 8 px radius; only the verdict/result is boxed. Signature element: the damage strip (grey band, red striped holes) and the row of checked pictures after repair. Live response: pointing at a hole says where it is; progress block with time left while working.
@@ -55,7 +56,7 @@ Current look kept (no redesign agreed): dark neutral surfaces with a light twin 
 Build: unknown — package.json lists @electron/packager and resedit but no build script; not in this folder. Ask Ali. (App code is loose JS in resources/app, so edits there change this build directly.)
 Run:   `VideoRescue.exe` in this folder.
 Test:  `node tests/run.js` (27 engine tests, ~35 s; first run builds test videos in %TEMP%\videorescue-tests with the WinGet ffmpeg). Filter: `node tests/run.js A3`.
-       `node tests/ui.js` (22 interface checks on the real exe, ~1 min, quiet: nothing comes to the front; throw-away profiles). One check: `--only cancel`. Screenshots: `--shots <folder>`.
+       `node tests/ui.js` (23 interface checks on the real exe, ~1 min, quiet: nothing comes to the front; throw-away profiles). One check: `--only cancel`. Screenshots: `--shots <folder>`.
        After any change to main.js run `node tests/ui.js --only first-screen` first.
        Older screenshot script still works: env VR_AUTOTEST=<file> VR_SHOTS=<dir> [VR_SETTINGS=1] [VR_MODE=inplace] [VR_STOP_AFTER_ANALYZE=1] plus `--user-data-dir=<temp folder>`, then run VideoRescue.exe.
 How it fits together: docs/ARCHITECTURE.md.
@@ -86,7 +87,7 @@ Storage: test files in %TEMP%\videorescue-tests and the session scratchpad.
 | Real app run leaves right-click menu alone | registry before/after | unchanged | Claude | PASS (2026-11-22) |
 | Unfinished MP4, index fully lost | cli.js on test file | rebuild without sample | Claude | FAIL — still asks for a sample (feature C5, not done) |
 | MP4 hole remux decode errors | full decode | 0 | Claude | not re-run; remux keeps corrupt AAC frames (known, unchanged) |
-| UI checks (22: states, wording, cancel, keyboard, sizes, scaling, tour, What's new, About, light/dark contrast, close question) | node tests/ui.js | 21/21 pass, no test window in front | Claude | PASS 22/22 (2026-12-02) |
+| UI checks (23: states, wording, cancel, keyboard, sizes, scaling, tour, What's new, About, light/dark contrast, close question) | node tests/ui.js | 21/21 pass, no test window in front | Claude | PASS 23/23 (2026-12-02) |
 | Automatic suite after 3.2.0 | node tests/run.js | 27/27 pass | Claude | PASS 27/27 (2026-12-02) |
 | Ali: checklist C1 | below | all OK | Ali | not run (superseded by C2) |
 | Ali: checklist C2 | below | all OK | Ali | not run |
@@ -125,6 +126,8 @@ Storage: test files in %TEMP%\videorescue-tests and the session scratchpad.
 
 | N-005 | 2026-12-02 | "Save it .. but first I noticed some stuff .. 1- I got a not enough disk space error to repar. … the final repaied file was only 700mb .. which could have fit on the drive. Is there a way to avoid this? 2 - Hide the sample clip option under advanced. Also place the technical log under that. 3 - Hide explanations into tool tips on hover. 4 - In the settings page, I prefer the old Next to Original and In a folder button design." | done 2026-12-02 — guessed: "explanations" = the side-panel option explanations (Settings keeps its own); committed as the second save point |
 
+| N-006 | 2026-12-02 | "I still need to improve the right panel .. it's too messy and disorienting.. Use the attached mockup for design reference .." (mockup image of the panel) | done 2026-12-02, not yet committed — guessed: the mockup is a design reference, so the app's agreed words ("holes", "graphics card") stay |
+
 ### Approved and locked     (changing these needs Ali's yes)
 - (none)
 
@@ -136,9 +139,9 @@ Storage: test files in %TEMP%\videorescue-tests and the session scratchpad.
 - Two first-run test failures were test mistakes (bundled ffmpeg has no lavfi; fixture wiped the mdat marker) / rule: check a RED failure fails for the intended reason before writing the fix.
 
 ## Handoff                   (replaced each session)
-STATE     3.2.0 in the Workspace copy, committed as the second save point (first: b297a8e = 3.1.1). "My Software" copy still 3.1.0 and owns the right-click menu.
+STATE     3.2.0 in the Workspace copy. Save points: b297a8e = 3.1.1, 3d02025 = 3.2.0 before the panel rebuild. The panel rebuild is uncommitted. "My Software" copy still 3.1.0 and owns the right-click menu.
 CHANGED   renderer/index.html, styles.css, app.js (rewritten), new renderer/screens.js, new CHANGELOG.md; main.js, preload.js; package.json 3.2.0; READMEs; tests/fixtures.js, new tests/ui.js; new docs/ARCHITECTURE.md, UI-AUDIT.md, docs/ui-audit/ (before / after-group-a / after-group-b / after, compare.html).
-TESTS     node tests/ui.js: 22 passed. node tests/run.js: 27 passed. No test window came to the front in the final run; right-click menu entry unchanged.
+TESTS     node tests/ui.js: 23 passed. node tests/run.js: 27 passed. No test window came to the front in the final run; right-click menu entry unchanged.
 OPEN      Not seen automatically: Windows file pickers, the finish notification, a real drag from File Explorer, time-left on a long repair, "Copy path" (clipboard left alone), light/dark title-bar buttons (drawn by Windows). On checklist C2.
           Update check and GitHub link are off until package.json gets "repository". Automatic update install and the branded installer need the build scripts.
 TRIED     Applying review fix 9 with a blanket replace broke start-up once (fixed; see Lessons).
@@ -150,3 +153,4 @@ NEXT      Ali: C2, repo name, build scripts, redesign yes/no. Then release work 
 - 2026-11-22 3.1.1: fixed A1–A12 + small issues + interface problems (flat health map, check points by time with after-hole points, empty-state panel, Advanced fold, collapsible log, output name/folder, focus outlines, reduced motion, text contrast 4.0→5.0:1+, codec names). Also found and fixed: verify check points shifted by the file's start time. Tests 4/26 → 26/26. Backup at _backup/app-3.1.0-original.
 - 2026-12-02 UI audit (UI-AUDIT.md, 22 findings, 23 screenshots; real app run 14 times quietly). Save point b297a8e. 3.2.0: all findings applied in three groups, each re-run on the real exe. New tests/ui.js: 21/21. Engine 26/26. Helpers: Codex fresh-eyes x2, Opus code review x1 (12 bugs fixed). One incident: start-up crash showed error boxes during a test run (fixed, guarded).
 - 2026-12-02 (later) Ali's four follow-ups applied (space check, Advanced, hover tips, Settings button). Engine 27/27, UI 22/22. Committed as the second save point.
+- 2026-12-02 (evening) Right panel rebuilt to Ali's mockup. UI 23/23, engine 27/27. Not committed yet.

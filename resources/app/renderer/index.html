@@ -124,6 +124,7 @@
   </section>
 
   <aside class="panel" id="panel">
+    <h2 class="panel-head" id="panelTitle">Repair settings</h2>
     <details class="panel-section progress" id="progressFold">
       <summary><span class="sec-title">Progress</span><span class="prog-line" id="progLine"></span></summary>
       <ol class="steps" id="steps"></ol>
@@ -133,16 +134,19 @@
       <div class="sec-title">Repair mode</div>
       <div class="modes" id="modes">
         <label class="mode" data-tip="Safe: the original is not touched. Speed depends on your disks."><input type="radio" name="mode" value="rebuild" checked>
-          <span><b>New repaired copy</b></span><i class="info" aria-hidden="true"></i></label>
+          <span><b>Create repaired copy</b></span><i class="info" aria-hidden="true"></i></label>
         <label class="mode" id="modeInplace" data-tip="Fastest: patches the original file in seconds. An undo file is saved next to it, so you can go back."><input type="radio" name="mode" value="inplace">
           <span><b>Repair in place</b><small class="hidden" id="inplaceNote"></small></span><i class="info" aria-hidden="true"></i></label>
       </div>
       <div id="outBlock">
-        <div class="sec-title sub">Save as</div>
-        <div class="out-path" id="outPath">—</div>
-        <button class="btn ghost" id="changeOut" disabled>Save somewhere else…</button>
+        <div class="sec-title sub">Output file</div>
+        <div class="out-grid"><div class="out-path" id="outPath">—</div><button class="btn ghost" id="changeOut" disabled>Change…</button></div>
         <div class="drive-tip hidden" id="driveTip"></div>
       </div>
+    </div>
+
+    <div class="panel-section" id="recoverySection">
+      <div class="sec-title">Recovery options</div>
       <label class="check"><input type="checkbox" id="optTrim" checked><span>Start at the first clean picture</span></label>
       <label class="check" data-tip="More footage survives, but the picture smears for a moment after each hole. Off: playback jumps cleanly past each hole."><input type="checkbox" id="optKeep"><span>Keep damaged frames after holes</span><i class="info" aria-hidden="true"></i></label>
     </div>
@@ -153,7 +157,7 @@
         <label class="check" data-tip="Rarely faster for 1080p video. It can help with 4K, but it can also miss some errors."><input type="checkbox" id="optGpu"><span>Use the graphics card to check the result</span><i class="info" aria-hidden="true"></i></label>
         <div class="ref">
           <div class="ref-label" id="refLabel" data-tip="A healthy video from the same camera or the same source lets VideoRescue copy its exact settings.">Sample clip <span class="muted">(optional)</span><i class="info" aria-hidden="true"></i></div>
-          <div class="ref-row"><span class="ref-name" id="refName">None chosen</span>
+          <div class="ref-row"><span class="ref-name" id="refName">None selected</span>
             <span class="ref-btns"><button class="btn ghost hidden" id="clearRef">Remove</button><button class="btn ghost" id="pickRef">Choose…</button></span></div>
         </div>
       </div>

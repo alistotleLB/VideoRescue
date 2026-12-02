@@ -133,7 +133,8 @@ function setProgress(name, v, info) {
     $('workInfo').textContent = `${pct}%${left ? ' · ' + left : ''}`;
   }
 }
-const setProgLine = text => { $('progLine').textContent = text; };
+/** The short status beside "Progress": words, plus a dot whose colour repeats them (good / warn / bad / none). */
+function setProgLine(text, tone) { $('progLine').innerHTML = (tone ? '<i class="sdot ' + tone + '"></i>' : '') + esc(text); }
 
 // ------------------------------------------------------------- technical log
 function log(msg, hl) {
@@ -423,17 +424,23 @@ function refreshMain() {
     else if (state.repairedInPlace) reason = 'This file was repaired in place. Undo that repair to repair it again.';
   }
   document.body.classList.toggle('is-done', state.done);
+  $('panelTitle').textContent = state.done ? 'Repaired video' : 'Repair settings';
   why.textContent = reason; why.classList.toggle('hidden', !reason || state.busy);
   $('afterActions').classList.toggle('hidden', !state.done || state.busy);
   $('againBtn').classList.toggle('hidden', !!state.repairedInPlace);
 }
 
+/** "C:\Users\…\Videos\Trip" style: drive, then the last two folders. The full path is in the hover tip. */
+function shortDir(dir) {
+  const parts = dir.replace(/[\\/]+$/, '').split(/[\\/]/);
+  return parts.length > 3 ? parts[0] + '\\…\\' + parts.slice(-2).join('\\') : parts.join('\\');
+}
 function setOutput(p) {
   state.output = p;
-  const el = $('outPath'); el.title = p || '';
+  const el = $('outPath');
   if (!p) { el.textContent = '—'; return; }
   const i = Math.max(p.lastIndexOf('\\'), p.lastIndexOf('/'));
-  el.innerHTML = `<span class="out-name">${esc(p.slice(i + 1))}</span><span class="out-dir">${esc(p.slice(0, i + 1))}</span>`;
+  el.innerHTML = '<span class="out-name" title="' + esc(p) + '">' + esc(p.slice(i + 1)) + '</span><span class="out-dir" title="' + esc(p) + '">' + esc(shortDir(p.slice(0, i + 1))) + '</span>';
 }
 
 function applyMode() {
@@ -452,9 +459,9 @@ async function updateDriveTip() {
   if (!d.outputFits) {
     tip.classList.add('bad');
     tip.innerHTML = `Not enough free space on ${esc(d.output)} for the repaired copy (about ${fmtBytes(need)} needed). `
-      + (alt ? `<button class="link" id="useAlt">Save to ${esc(alt.root)} instead (${esc(alt.freeText)} free)</button>` : 'Free up space, or choose “Repair in place”.');
+      + (alt ? `<button class="link under" id="useAlt">Use ${esc(alt.root)} instead</button> <span class="muted">${esc(alt.freeText)} free</span>` : 'Free up space, or choose “Repair in place”.');
   } else if (d.sameDrive && alt) {
-    tip.innerHTML = `<button class="link" id="useAlt" data-tip="The copy is going to the same drive as the original, so one disk has to read and write at once. Another drive is usually faster.">Faster: save to ${esc(alt.root)} (${esc(alt.freeText)} free)</button>`;
+    tip.innerHTML = `<button class="link under" id="useAlt" data-tip="The copy is going to the same drive as the original, so one disk has to read and write at once. Another drive is usually faster.">Use faster drive ${esc(alt.root)}</button> <span class="muted">${esc(alt.freeText)} free</span>`;
   } else { tip.classList.add('hidden'); return; }
   tip.classList.remove('hidden');
   const b = $('useAlt');
@@ -471,7 +478,7 @@ async function pickReference() {
 }
 function setReference(p) {
   state.reference = p || null;
-  $('refName').textContent = p ? baseName(p) : 'None chosen';
+  $('refName').textContent = p ? baseName(p) : 'None selected';
   $('refName').title = p || '';
   $('clearRef').classList.toggle('hidden', !p);
 }
@@ -523,7 +530,7 @@ async function openFile(file, { keepReference = false } = {}) {
   $('filePath').textContent = file; $('filePath').title = file;
   resetView();
   renderSummary(null, 'analyzing');
-  setProgLine('Checking the file…');
+  setProgLine('Checking…');
   setBusy(true);
   const t0 = Date.now();
   try {
@@ -533,7 +540,10 @@ async function openFile(file, { keepReference = false } = {}) {
     renderReport();
     vr.taskbar(-1);
     if (Date.now() - t0 > 20000) vr.notify('Check finished', state.report.canRepair ? `${baseName(file)} can be repaired.` : `${baseName(file)} needs your attention.`);
-    setProgLine(state.report.canRepair ? 'Checked · ready to repair' : needsSample(state.report) ? 'Checked · waiting for a sample clip' : 'Checked');
+    if (isHealthy(state.report)) setProgLine('No damage found', 'good');
+    else if (state.report.canRepair) setProgLine('Ready to repair', 'good');
+    else if (needsSample(state.report)) setProgLine('Needs a sample clip', 'warn');
+    else setProgLine('Can’t be repaired', 'bad');
     log(state.report.canRepair ? 'Ready — press “Repair video”.' : needsSample(state.report) ? 'Waiting for a sample clip.' : 'This file cannot be repaired automatically.', true);
   } catch (e) {
     const cancelled = isCancel(e);
@@ -541,7 +551,7 @@ async function openFile(file, { keepReference = false } = {}) {
     $('fileBadges').innerHTML = '';
     renderSummary(e, 'error');
     if (cancelled) { $('sumTitle').textContent = 'The check was cancelled'; $('sumSub').textContent = 'The file was not changed.'; $('sumExtra').innerHTML = ''; }
-    setProgLine(cancelled ? 'Cancelled' : 'Stopped');
+    setProgLine(cancelled ? 'Cancelled' : 'Stopped', cancelled ? '' : 'bad');
     vr.taskbar(cancelled ? -1 : 1, 'error');
   } finally { setBusy(false); }
   if (state.report && typeof afterFirstCheck === 'function') afterFirstCheck();
@@ -566,7 +576,7 @@ async function runRepair() {
   } catch (e) {
     const cancelled = isCancel(e);
     failPhase(cancelled);
-    setProgLine(cancelled ? 'Cancelled' : 'Stopped');
+    setProgLine(cancelled ? 'Cancelled' : 'Stopped', cancelled ? '' : 'bad');
     setBusy(false);
     if (cancelled) {
       const text = inplace ? 'Repair cancelled.' : 'Repair cancelled. The unfinished copy was deleted. Your original file was not changed.';
@@ -587,14 +597,14 @@ async function runRepair() {
   try {
     const v = await vr.verify(res.output, $('optGpu').checked, extraTimes);
     finishPhase('verify');
-    setProgLine(`Repaired · checked at ${plural(v.checks.length, 'moment')}`);
+    setProgLine(`Repaired · checked at ${plural(v.checks.length, 'moment')}`, v.ok ? 'good' : 'warn');
     showResult(res, v);
     vr.taskbar(-1);
     vr.notify(v.ok ? 'Video repaired' : 'Video repaired with warnings', `${baseName(res.output)} · plays ${v.start} → ${v.duration}`);
   } catch (e) {
     const cancelled = isCancel(e);
     failPhase(cancelled);
-    setProgLine('Repaired · not checked');
+    setProgLine('Repaired · not checked', 'warn');
     log(cancelled ? 'Check cancelled. The repaired file was kept.' : 'The repaired file was saved, but the check could not finish: ' + rawMsg(e), true);
     showResult(res, null, cancelled ? 'The check was cancelled' : 'The check could not finish');
     vr.taskbar(-1);
@@ -760,7 +770,7 @@ $('changeOut').onclick = async () => {
 $('pickRef').onclick = pickReference;
 $('clearRef').onclick = () => { if (state.busy) return; setReference(null); if (state.file) openFile(state.file); };
 $('folderBtn').onclick = () => state.lastOutput && vr.showInFolder(state.lastOutput);
-$('againBtn').onclick = () => { showVerdict(); setProgLine('Checked · ready to repair'); refreshMain(); $('optionsSection').scrollIntoView({ behavior: smooth(), block: 'start' }); };
+$('againBtn').onclick = () => { showVerdict(); setProgLine('Ready to repair', 'good'); refreshMain(); $('optionsSection').scrollIntoView({ behavior: smooth(), block: 'start' }); };
 $('noticeClose').onclick = hideNotice;
 document.querySelectorAll('input[name=mode]').forEach(r => { r.onchange = applyMode; });
 const UNDO_Q = { title: 'Undo the repair?', text: 'The file goes back to exactly how it was before the repair.', ok: 'Undo the repair', cancel: 'Keep the repair', danger: true };
@@ -780,7 +790,7 @@ $('undoBtn').onclick = async () => {
   state.repairedInPlace = false; state.lastOutput = null;
   showVerdict();
   ['repair', 'verify'].forEach(id => { $('step-' + id).classList.remove('done'); $('sub-' + id).textContent = ''; });
-  setProgLine('Checked · ready to repair'); applyMode(); refreshMain();
+  setProgLine('Ready to repair', 'good'); applyMode(); refreshMain();
   showNotice('info', UNDONE);
 };
 async function undoEarlierRepair() {
