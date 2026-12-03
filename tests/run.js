@@ -212,6 +212,124 @@ test('space needed for a new copy counts only the data that is still in the file
   assert(r.spaceNeeded > 0 && r.spaceNeeded < r.size, 'the report carries the figure: ' + r.spaceNeeded + ' of ' + r.size);
 });
 
+// ---------------------------------------------------------------- technical audit 2026-12-04
+const MKV = require(path.join(APP, 'engine', 'mkv'));
+/** Runs `fn` with ff.run replaced by `fake(realRun, args, opts)`. */
+async function withFakeRun(fake, fn) {
+  const real = ff.run; ff.run = (args, opts) => fake(real, args, opts);
+  try { return await fn(); } finally { ff.run = real; }
+}
+const finals = dir => fs.readdirSync(dir).filter(n => /repaired/.test(n));
+
+test('T1: a 45-minute camera recording with a lost index is rebuilt with a sample clip', async () => {
+  const f = fx.freshLongCut(); const { sample } = fx.buildLong();
+  const rep = await R.analyze(f, { referenceFile: sample });
+  assert(rep.plan === 'mp4-orphan' && rep.canRepair, 'plan ' + rep.plan);
+  const res = await R.repair(rep, {});
+  const v = await R.verify(res.output, {});
+  assert(v.ok, 'verify not ok'); assert(/^4[45]:/.test(v.duration), 'duration ' + v.duration);
+  assert(!leftovers(path.dirname(f)).length, 'temp files left');
+});
+test('T2: a camera rebuild that ffmpeg cannot finish fails as "drive full" and leaves nothing behind', async () => {
+  const f = fx.freshLongCut(); const { sample } = fx.buildLong();
+  const rep = await R.analyze(f, { referenceFile: sample });
+  const e = await withFakeRun(async (real, args, opts) => {
+    const r = await real(args, opts);
+    return /\.partial\.mov$/.test(args[args.length - 1]) ? { ...r, code: 1, stderr: 'av_interleaved_write_frame(): No space left on device' } : r;
+  }, () => rejects(R.repair(rep, {}), /ENOSPC/, 'repair'));
+  assert(/ran out of free space/.test(e.message), e.message);
+  assert(!leftovers(path.dirname(f)).length && !finals(path.dirname(f)).length, 'files left: ' + fs.readdirSync(path.dirname(f)));
+});
+test('T3: a salvage that ffmpeg cannot write fails as "drive full" and leaves nothing behind', async () => {
+  const f = fx.fresh('holes-ts'); const rep = await R.analyze(f, {});
+  await withFakeRun(async (real, args, opts) => {
+    const r = await real(args, opts);
+    return args.includes('matroska') ? { ...r, code: 1, stderr: 'Error writing trailer: No space left on device' } : r;
+  }, () => rejects(R.repair(rep, {}), /ENOSPC/, 'repair'));
+  assert(!leftovers(path.dirname(f)).length && !finals(path.dirname(f)).length, 'files left: ' + fs.readdirSync(path.dirname(f)));
+});
+test('T4: a salvage that ffmpeg stopped half-way never gets the finished name', async () => {
+  const { full } = fx.buildLong();
+  const d = path.join(fx.DIR, 'run', 't4-' + Date.now()); fs.mkdirSync(d, { recursive: true });
+  const f = path.join(d, 'Long recording.mp4'); fs.copyFileSync(full, f);
+  const rep = await R.analyze(f, {}); assert(rep.plan === 'remux', 'plan ' + rep.plan);
+  let stopped = false;
+  await withFakeRun(async (real, args, opts) => {
+    if (!args.includes('matroska')) return real(args, opts);
+    const out = args[args.length - 1], ac = new AbortController();
+    const poll = setInterval(() => { try { if (fs.statSync(out).size > 4 << 20) { stopped = true; ac.abort(); } } catch (_) { /* not yet */ } }, 5);
+    try { return await real(args, { ...opts, signal: ac.signal }); }
+    catch (_) { return { code: 1, stderr: 'Error while decoding stream #0:0', stdout: null }; }   // ffmpeg died half-way
+    finally { clearInterval(poll); }
+  }, () => rejects(R.repair(rep, {}), /stopped before/, 'repair'));
+  assert(stopped, 'the fake did not manage to stop ffmpeg half-way');
+  assert(!leftovers(d).length && !finals(d).length, 'files left: ' + fs.readdirSync(d));
+});
+test('T5: the writer reports a full drive instead of crashing the engine', async () => {
+  const { StagedWriter } = require(path.join(APP, 'engine', 'io'));
+  const d = path.join(fx.DIR, 'run', 't5-' + Date.now()); fs.mkdirSync(d, { recursive: true });
+  const realWrite = fs.write; let calls = 0;
+  fs.write = function (fd, buf, off, len, pos, cb) {
+    if (++calls === 1) { const e = new Error('ENOSPC: no space left on device, write'); e.code = 'ENOSPC'; return setImmediate(() => cb(e)); }
+    return realWrite.apply(fs, arguments);
+  };
+  const w = new StagedWriter(path.join(d, 'x.partial.mkv'), { stage: 1024 });
+  let caught = null;
+  try {
+    await w.write(Buffer.alloc(1024));
+    await new Promise(r => setTimeout(r, 50));        // the engine is busy reading while the write fails
+    await w.write(Buffer.alloc(1024)); await w.close();
+  } catch (e) { caught = e; } finally { fs.write = realWrite; }
+  assert(caught && caught.code === 'ENOSPC', 'error not reported: ' + caught);
+  const again = await w.close().then(() => null, e => e);   // closing still reports the failure, but closes the file
+  assert(again && again.code === 'ENOSPC', 'close did not report the failure');
+  await w.close();                                     // closing a closed writer is harmless
+  assert(w.fd == null, 'file still open');
+  fs.rmSync(d, { recursive: true, force: true });
+});
+test('T6: in-place repair of a file cut exactly between two blocks shortens the last cluster', async () => {
+  const f = fx.fresh('healthy');
+  let r = new E.FileReader(f), last = -1, cut;
+  try {
+    const first = MKV.findCluster(r, 0, {});
+    for (let at = Math.max(first, r.size - (8 << 20)); (at = MKV.findCluster(r, at, { chain: false, limit: r.size })) >= 0; at += 4) last = at;
+    const c = MKV.readCluster(r, last, null);
+    cut = c.dataStart + c.items[Math.floor(c.items.length / 2)].end;
+  } finally { r.close(); }
+  fs.truncateSync(f, cut); const before = md5(f);
+  const rep = await R.analyze(f, {}); assert(rep.inPlace.possible, 'in-place not possible: ' + (rep.inPlace.reason || ''));
+  await R.repair(rep, { mode: 'inplace' });
+  r = new E.FileReader(f);
+  try { const c = MKV.readCluster(r, last, null); assert(c && !c.truncated && c.end === cut, `last cluster ends at ${c && c.end}, cut at ${cut}`); } finally { r.close(); }
+  assert((await R.verify(f, {})).ok, 'verify after in-place not ok');
+  R.undo(f); assert(md5(f) === before, 'undo did not restore the original');
+});
+test('T7: a damaged timestamp scale in the header falls back to 1 ms', async () => {
+  const f = fx.fresh('healthy');
+  const head = fs.readFileSync(f).subarray(0, 8192);
+  const at = head.indexOf(Buffer.from([0x2A, 0xD7, 0xB1])); assert(at > 0, 'no TimecodeScale in the header');
+  const n = head[at + 3] & 0x7F;                              // a one-byte size, as ffmpeg writes it
+  const fd = fs.openSync(f, 'r+'); fs.writeSync(fd, Buffer.alloc(n), 0, n, at + 4); fs.closeSync(fd);   // the value becomes 0
+  const logs = []; const rep = await R.analyze(f, { emit: e => e.type === 'log' && logs.push(e.msg) });
+  assert(rep.timescale === 1e6, 'timescale ' + rep.timescale);
+  assert(logs.some(l => /Damaged timestamp scale/.test(l)), 'not mentioned in the log');
+  const res = await R.repair(rep, {}); assert((await R.verify(res.output, {})).ok, 'verify not ok');
+});
+test('T8: Undo still works when the file already holds the original bytes', async () => {
+  const f = fx.fresh('holes'); const before = md5(f);
+  await R.repair(await R.analyze(f, {}), { mode: 'inplace' });
+  R.undo(f);
+  fs.renameSync(f + '.vrundo.used', f + '.vrundo');            // as if the app stopped before the journal was put away
+  R.undo(f);
+  assert(md5(f) === before && !exists(f + '.vrundo'), 'second undo changed the file or kept the journal');
+});
+test('T9: a save folder that is not there gives a clear message and leaves nothing behind', async () => {
+  const f = fx.fresh('holes'); const rep = await R.analyze(f, {});
+  const out = path.join(path.dirname(f), 'unplugged drive', 'holes.repaired.mkv');
+  await rejects(R.repair(rep, { output: out }), /isn’t available/, 'repair');
+  assert(!leftovers(path.dirname(f)).length && !finals(path.dirname(f)).length, 'files left');
+});
+
 // ---------------------------------------------------------------- runner
 (async () => {
   const filter = process.argv[2];

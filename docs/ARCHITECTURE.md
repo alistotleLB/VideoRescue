@@ -20,7 +20,7 @@ Keep this file current in the same commit as the code. PROJECT.md says where the
 | `build/` | Installer look: `installer.nsh` (pages, colours, words), the icon and the artwork. |
 | `scripts/build.cjs`, `scripts/publish.cjs` | Build into `release/` and check the result; publish a GitHub release. |
 | `tools/` | `installer-art.*` (draws the installer pictures), `installer-check.ps1` (clicks through an installer on a hidden desktop), `readme-shots.cjs` (README screenshots). |
-| `tests/run.js` | 27 engine tests. |
+| `tests/run.js` | 36 engine tests. |
 | `tests/ui.js` | UI checks against the real app, run quietly. `--built` uses `release/win-unpacked`. |
 
 The app code is plain JavaScript in `resources/app`; there is no bundler. `npm run dist` packs it (as `app.asar`) with Electron 38 and the bundled FFmpeg into `release/`: the installer, the portable exe and `win-unpacked`. How to build, test and release: [DEVELOPING.md](DEVELOPING.md).
@@ -40,6 +40,9 @@ The app code is plain JavaScript in `resources/app`; there is no bundler. `npm r
 - **Closing while busy** goes main → page (`confirm-close`) → `ask()` → main (`close-confirmed`). If the page has crashed or hung, main closes without asking. Undo counts as busy (`state.phase = 'undo'`).
 - **Test switches work only in a development copy:** `QUIET` in `main.js` needs `VR_AUTOTEST` *and* a `tests/ui.js` next to the exe (or an unpackaged run). An installer must never ship the `tests` folder. When you search-and-replace in `main.js`, remember `!!process.env.VR_AUTOTEST` contains `!process.env.VR_AUTOTEST`.
 - **A broken start must not show an error box during tests:** the first line of `main.js` turns a start-up crash into a quiet exit (code 70) when `VR_AUTOTEST` is set. Run one check (`--only first-screen`) after any change to `main.js` before running the whole suite.
+- **Long recordings have hundreds of thousands of frames.** Never spread a per-frame list into a call (`Math.max(...frames)`): beyond about 120,000 items it overflows the stack. Use a loop.
+- **ffmpeg's exit code counts.** A run that writes the result must fail on a non-zero exit (`ff.writeError()` turns "No space left on device" into an ENOSPC the page words plainly). The salvage remux expects input errors, so there a non-zero exit fails only on a write error (`ff.writeFailed()`) or when the copy has no length (ffmpeg stopped before finishing it).
+- **`StagedWriter` reports a failed background write on the next write/flush/close**, and `close()` always closes the file. Don't await its in-flight writes anywhere else.
 - **Text from inside a video file is untrusted.** Codec names, language codes and engine messages go through `esc()` before they reach `innerHTML`.
 - **Explanations are tips.** In the side panel an explanation lives in `data-tip` on the row (shown on hover and on keyboard focus, read out through `aria-description`), marked by a small "i". The reason an option can't be used is status, not explanation, and stays visible. Sample clip and Technical log sit under Advanced (`#advancedFold`), which opens by itself when a sample clip is needed.
 - **Free space:** `spaceNeeded()` in the engine counts only the data still in the file. The report carries it as `spaceNeeded`; the page uses that figure, never the file size, when it talks about room.
@@ -50,7 +53,9 @@ The app code is plain JavaScript in `resources/app`; there is no bundler. `npm r
 - **The portable exe unpacks itself to a temporary folder on every start.** Anything that must outlive the run (right-click menu, Start-menu shortcut) uses `EXE` in `main.js` (`PORTABLE_EXECUTABLE_FILE`), never `process.execPath`.
 - **Release file names carry no version** (`VideoRescue-Setup.exe`, `VideoRescue-Portable.exe`), so the README's download button never goes stale. Don't rename them: installed copies look for the installer by that name.
 - **Uninstalling** removes the right-click entries only if they point at the installed copy (`customUnInstall` in `build/installer.nsh`), and never during an update.
-- **Settings file:** only add fields. Unknown fields from a newer version are kept.
+- **Settings file:** only add fields. Unknown fields from a newer version are kept. `saveSettings()` writes `settings.json.tmp` and swaps it in, so a crash never leaves half a file.
+- **The save folder may be gone** (an unplugged drive): `adjust-output` then keeps the copy next to the original and the page says so; `repair()` refuses an output folder that doesn't exist with its own sentence, never "can't find this file".
+- **The window only shows the app's page:** `will-navigate` and new windows are refused in `createWindow()`, because any page in that window would get `window.vr`.
 
 ## Testing quietly
 

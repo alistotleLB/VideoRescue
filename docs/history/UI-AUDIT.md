@@ -2,7 +2,7 @@
 
 Date: 2 December 2026. Nothing in the app was changed for this audit.
 
-> **Status, later the same day:** you approved all findings ("apply all"). They were applied in version 3.2.0, in three groups, with the real app re-run after each. Before and after pictures side by side: [docs/ui-audit/compare.html](docs/ui-audit/compare.html).
+> **Status, later the same day:** you approved all findings ("apply all"). They were applied in version 3.2.0, in three groups, with the real app re-run after each. Before and after pictures side by side: [docs/ui-audit/compare.html](../ui-audit/compare.html).
 >
 > What is different from the plan below, or still open:
 > - **Finding 8, updates:** the app now checks for a new version, shows "Update available" in the title bar, lets you read what's new first, and "Get the update" opens the download page. Installing the update automatically ("Restart to update") is not built: it needs the build and installer scripts, which are not in this folder. The update check and the GitHub link switch on once the GitHub page's name is set.
@@ -17,7 +17,7 @@ Date: 2 December 2026. Nothing in the app was changed for this audit.
 - **Seen running** means I watched it happen in the real app (the build in this folder), run invisibly in the background so nothing came to the front of your screen.
 - **Measured** means I read the number from the running app (sizes, colours, contrast).
 - **Judged from code** means I could not safely trigger it without a window popping up in front of you (Windows message boxes, file pickers, notifications) or it needs a long repair, so I read the code instead. I am less sure of these.
-- Screenshots are in [docs/ui-audit/before](docs/ui-audit/before). They are also the "before" pictures for any changes you approve.
+- Screenshots are in [docs/ui-audit/before](../ui-audit/before). They are also the "before" pictures for any changes you approve.
 
 ## My understanding of the project
 
@@ -64,7 +64,7 @@ Severity: **Critical** blocks the task, **Major** slows or confuses, **Minor** i
 
 ### Group A: the screen must tell the truth (worth fixing whatever the app ends up looking like)
 
-**1. A cancelled repair is treated as a failure, and the screen says nothing** — Seen running · [picture](docs/ui-audit/before/12-after-cancel.png)
+**1. A cancelled repair is treated as a failure, and the screen says nothing** — Seen running · [picture](../ui-audit/before/12-after-cancel.png)
 - Where: side panel, after pressing Cancel during a repair.
 - What is wrong: the only visible change is a red "!" beside "Rebuild the file", still showing the old "100% · 49 clusters". There is no message. The folded-away log says `Error: Error invoking remote method 'engine': Error: Cancelled`, the taskbar button turns red, and a "Repair failed" notification can appear. The app has a friendly sentence written for this moment, but it never shows, because the app does not recognise its own cancel signal. If an earlier repair succeeded, its "Video repaired" box is still at the bottom of the page. The user cannot tell whether their file is safe.
 - Severity: Major.
@@ -72,7 +72,7 @@ Severity: **Critical** blocks the task, **Major** slows or confuses, **Minor** i
 - Effort: Small.
 - Risk: Low. Note that (a) is a small bug fix in how the app behaves, not only design, so it needs your explicit yes.
 
-**2. Errors are shown as raw programmer text and the screen stays stuck in "working"** — Seen running · [picture](docs/ui-audit/before/10-error-file-missing.png)
+**2. Errors are shown as raw programmer text and the screen stays stuck in "working"** — Seen running · [picture](../ui-audit/before/10-error-file-missing.png)
 - Where: whole file screen, when the file cannot be read (moved, deleted, drive unplugged). Judged from code: a repair that fails behaves like finding 1, with the reason only in the folded log.
 - What is wrong: the headline is fine ("The check stopped with an error") but under it, twice, is `Error invoking remote method 'engine': Error: ENOENT: no such file or directory, open 'C:\…'`. The file badge says "analysing…" forever, the preview says "test decode pending", Tracks says "Waiting for analysis…", and all the repair options are shown above a dead Repair button. There is no next step.
 - Severity: Major.
@@ -85,7 +85,7 @@ Severity: **Critical** blocks the task, **Major** slows or confuses, **Minor** i
 - Effort: Small to Medium.
 - Risk: Low.
 
-**3. "Needs a sample clip" contradicts itself in five places** — Seen running · [picture](docs/ui-audit/before/08-needs-sample-clip.png)
+**3. "Needs a sample clip" contradicts itself in five places** — Seen running · [picture](../ui-audit/before/08-needs-sample-clip.png)
 - Where: file screen for a recording whose index was never written (the index is the part of a video file that tells players where each frame is).
 - What is wrong: the headline says "This recording can be rebuilt — VideoRescue needs a sample clip first". Beside the file name a red label says "not repairable". Below, three green numbers say "100% Data intact", "none", "0". The Repair button is greyed out with no reason given. The side panel calls the same thing "Reference file (optional)" although here it is required. The output name ends in `.repaired.mkv` although the result will be a MOV file. "Test-decode a sample" has a green tick while the preview says "no preview available". The thing the user must supply has five names across the app: sample clip, sample video, reference clip, reference file, healthy file.
 - Severity: Major.
@@ -93,7 +93,7 @@ Severity: **Critical** blocks the task, **Major** slows or confuses, **Minor** i
 - Effort: Small.
 - Risk: Low.
 
-**4. The "can't be repaired" screen looks healthy and is a dead end** — Seen running · [picture](docs/ui-audit/before/09-cannot-repair.png)
+**4. The "can't be repaired" screen looks healthy and is a dead end** — Seen running · [picture](../ui-audit/before/09-cannot-repair.png)
 - Where: file screen for a file with no recognisable video in it.
 - What is wrong: red headline "This file can't be repaired automatically", then the reason "ffmpeg cannot open this file at all (no readable index)" (ffmpeg is the video engine inside the app; the user has never heard of it). Directly below is a fully green health map with "100% Data intact · none · 0". Diagnosis then says "This container will be salvaged with an error-tolerant ffmpeg remux into MKV", the opposite of the headline. The file type icon reads "UNKN". All repair options remain. Nothing says what to try next.
 - Severity: Major.
@@ -101,7 +101,7 @@ Severity: **Critical** blocks the task, **Major** slows or confuses, **Minor** i
 - Effort: Small.
 - Risk: Low.
 
-**5. After a repair, the top of the screen still says the old thing and the main button invites doing it again** — Seen running · [picture](docs/ui-audit/before/04-repaired.png), [small window](docs/ui-audit/before/16-small-window-repaired.png)
+**5. After a repair, the top of the screen still says the old thing and the main button invites doing it again** — Seen running · [picture](../ui-audit/before/04-repaired.png), [small window](../ui-audit/before/16-small-window-repaired.png)
 - Where: file screen and side panel after "Repair video" finishes.
 - What is wrong: the result ("Video repaired", Play, the check points) is added at the very bottom of the page, under Tracks. The app scrolls down to it, but the verdict at the top still reads "This video can be repaired". The big teal button now says "Repair again", while "Play", the thing the user wants, is a small button. While the result is still being checked, the button already says "Repair again" with Cancel showing beside it. In the result, the bright test picture in "First recovered frame" pulls the eye before "Video repaired" does.
 - Severity: Major.
@@ -109,7 +109,7 @@ Severity: **Critical** blocks the task, **Major** slows or confuses, **Minor** i
 - Effort: Medium.
 - Risk: Low to medium. Elements move but their wiring stays. Repair in place and Undo must be re-tested.
 
-**6. Five names for one thing, numbers that disagree, and engineer's words in the main view** — Seen running · [picture](docs/ui-audit/before/02-file-checked.png)
+**6. Five names for one thing, numbers that disagree, and engineer's words in the main view** — Seen running · [picture](../ui-audit/before/02-file-checked.png)
 - Where: everywhere.
 - What is wrong: the same damage is called "holes" (labels, verdict, check points), "gaps" (progress list), "empty regions" (number tile, Diagnosis), "missing regions" (result) and "missing data" / "never written". The same percentage is 88.9% in one box and 88.93% in the next. "6.00 MB missing" before the repair becomes "Skipped 3 missing regions (7.74 MB)" after it, with no explanation of the extra 1.74 MB. Lazy plural: "3 empty region(s)".
 - Severity: Major.
@@ -148,7 +148,7 @@ Severity: **Critical** blocks the task, **Major** slows or confuses, **Minor** i
 - Effort: Small to Medium.
 - Risk: Low. Words only. One caution: the app spots an unfinished download by looking for a phrase in the engine's own message, so I would change words where they are shown, not where the engine writes them.
 
-**7. The screen is a report that repeats itself, when the user came for a decision** — Seen running · [picture](docs/ui-audit/before/02-file-checked.png), [maximized](docs/ui-audit/before/19-maximized-1920x1040.png)
+**7. The screen is a report that repeats itself, when the user came for a decision** — Seen running · [picture](../ui-audit/before/02-file-checked.png), [maximized](../ui-audit/before/19-maximized-1920x1040.png)
 - Where: file screen.
 - What is wrong: "3 holes" appears six times on one screen: file label, verdict fact, the map, a number tile, Diagnosis, and the progress list. After the verdict come four more boxes (map with tiles, Diagnosis, First recovered frame, Tracks) that mostly restate it. At 1280×860 the user scrolls two screens for nothing new. When maximized, Diagnosis is one line of text in an empty box about 830×415 pixels.
 - Severity: Major.
@@ -174,7 +174,7 @@ Severity: **Critical** blocks the task, **Major** slows or confuses, **Minor** i
 - Effort: Medium.
 - Risk: Low.
 
-**10. The side panel gives its best space to a finished checklist, and hides a tip behind the Repair button** — Seen running · [picture](docs/ui-audit/before/02-file-checked.png), [150% laptop](docs/ui-audit/before/22-scaling-150-percent-laptop.png)
+**10. The side panel gives its best space to a finished checklist, and hides a tip behind the Repair button** — Seen running · [picture](../ui-audit/before/02-file-checked.png), [150% laptop](../ui-audit/before/22-scaling-150-percent-laptop.png)
 - Where: right-hand panel.
 - What is wrong: "Pipeline" permanently fills the top 290 to 340 pixels with seven steps; once the file is checked that is five green ticks nobody needs. The actual choices start below it. At the normal window size the blue tip "The copy is going to the same drive…" is cut off behind the pinned Repair button and its "Save to E:\" button is hidden. On a 1080p laptop at 150% scaling the panel shows only Pipeline and Repair mode; the options are two scrolls away.
 - Severity: Major.
@@ -182,7 +182,7 @@ Severity: **Critical** blocks the task, **Major** slows or confuses, **Minor** i
 - Effort: Medium.
 - Risk: Low.
 
-**11. In a small window the file name disappears** — Seen running · [picture](docs/ui-audit/before/15-small-window-980x600.png), [long name](docs/ui-audit/before/17-small-window-long-name.png)
+**11. In a small window the file name disappears** — Seen running · [picture](../ui-audit/before/15-small-window-980x600.png), [long name](../ui-audit/before/17-small-window-long-name.png)
 - Where: file header at 980×600.
 - What is wrong: the name shrinks to "Harbour i…" or "2026-10…" because the labels and the Change button keep their full width, while the side panel keeps 360 pixels. Hovering does not reveal the full name or path (no tooltip). In the side panel, a long output name breaks in the middle of a word ("backup c / opy").
 - Severity: Major at small sizes, otherwise Minor.
@@ -190,7 +190,7 @@ Severity: **Critical** blocks the task, **Major** slows or confuses, **Minor** i
 - Effort: Small.
 - Risk: None.
 
-**12. Big windows are filled by stretching** — Seen running · [maximized](docs/ui-audit/before/19-maximized-1920x1040.png), [ultrawide](docs/ui-audit/before/21-ultrawide-repaired.png), [ultrawide first screen](docs/ui-audit/before/20-ultrawide-first-screen.png)
+**12. Big windows are filled by stretching** — Seen running · [maximized](../ui-audit/before/19-maximized-1920x1040.png), [ultrawide](../ui-audit/before/21-ultrawide-repaired.png), [ultrawide first screen](../ui-audit/before/20-ultrawide-first-screen.png)
 - Where: file screen and first screen above about 1400 pixels wide.
 - What is wrong: boxes stretch to any width. Maximized, the first-frame picture is 620 pixels wide and Diagnosis beside it is mostly empty. On an ultrawide screen the picture is 900 pixels wide, and the first screen is a dashed rectangle about 2150×1000 with a small block of content in the middle.
 - Severity: Minor at 1920, Major on ultrawide.
@@ -198,7 +198,7 @@ Severity: **Critical** blocks the task, **Major** slows or confuses, **Minor** i
 - Effort: Small.
 - Risk: Low.
 
-**13. Settings does not take the keyboard, and the app has no keyboard shortcuts** — Seen running (dialog) · [picture](docs/ui-audit/before/13-settings-keyboard-focus-behind.png); judged from code (shortcuts)
+**13. Settings does not take the keyboard, and the app has no keyboard shortcuts** — Seen running (dialog) · [picture](../ui-audit/before/13-settings-keyboard-focus-behind.png); judged from code (shortcuts)
 - Where: Settings dialog; whole app.
 - What is wrong: when Settings opens, the keyboard stays on the gear button behind it. Nine out of nine presses of Tab landed on controls behind the dimmed dialog, so a keyboard user can start a repair they cannot see. After Escape the keyboard position is lost. There are no shortcuts at all, and no screen-reader announcements when the verdict or the result appears.
 - Severity: Major for keyboard and screen-reader users, Minor for others.
@@ -224,7 +224,7 @@ Severity: **Critical** blocks the task, **Major** slows or confuses, **Minor** i
 
 ### Group C: details
 
-**16. A healthy file is still pushed towards repair** — Seen running · [picture](docs/ui-audit/before/11-healthy-file.png)
+**16. A healthy file is still pushed towards repair** — Seen running · [picture](../ui-audit/before/11-healthy-file.png)
 - What is wrong: "No damage found", yet the label says "repairable", the big teal button says "Repair video", and a fact reads "Plays from 0:00 to 2:00 after repair".
 - Severity: Minor.
 - Fix: label "no damage found"; button in the quiet style reading "Rebuild anyway"; fact "Plays from 0:00 to 2:00".
@@ -254,7 +254,7 @@ Severity: **Critical** blocks the task, **Major** slows or confuses, **Minor** i
 - Fix: at least 28 pixels high for every clickable row; "Copy" becomes a normal small button; on hover, rows brighten (text `#e6edf3`, background `#1a2029`); hovering a hole in the map shows "Hole about 28% into the file · 2.0 MB missing"; right-click on the file name and save location offers "Copy path" and "Show in folder".
 - Effort: Small to Medium. Risk: Low.
 
-**21. The first screen shows machinery before the user has done anything** — Seen running · [picture](docs/ui-audit/before/01-first-screen.png)
+**21. The first screen shows machinery before the user has done anything** — Seen running · [picture](../ui-audit/before/01-first-screen.png)
 - What is wrong: the headline and button are clear within five seconds. But a third of the window is a "Pipeline" of seven technical steps and an "Engine log"; three jargon labels sit under the button; and nothing addresses the user's first fear, which is making things worse.
 - Severity: Minor.
 - Fix: hide the side panel until a file is opened; content in a centred 560-pixel column; under the button add "Your original file is never changed unless you choose that." and "Works with MKV, MP4, MOV, AVI and TS files."

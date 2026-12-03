@@ -535,7 +535,12 @@ async function openFile(file, { keepReference = false } = {}) {
   const t0 = Date.now();
   try {
     state.report = await vr.analyze(file, state.reference);
-    state.report.output = await vr.adjustOutput(state.report.output);
+    const besideOriginal = state.report.output;
+    state.report.output = await vr.adjustOutput(besideOriginal);
+    // the usual folder is missing when the copy did not land in it (it may also be the original's own folder: that is fine)
+    const dirKey = p => p.replace(/[\\/]+$/, '').toLowerCase();
+    const outDir = state.report.output.slice(0, Math.max(state.report.output.lastIndexOf('\\'), state.report.output.lastIndexOf('/')));
+    const folderGone = !!SET.outputFolder && dirKey(outDir) !== dirKey(SET.outputFolder);
     ['scan', 'structure', 'clusters', 'tracks', 'probe'].forEach(finishPhase);
     renderReport();
     vr.taskbar(-1);
@@ -545,6 +550,10 @@ async function openFile(file, { keepReference = false } = {}) {
     else if (needsSample(state.report)) setProgLine('Needs a sample clip', 'warn');
     else setProgLine('Can’t be repaired', 'bad');
     log(state.report.canRepair ? 'Ready — press “Repair video”.' : needsSample(state.report) ? 'Waiting for a sample clip.' : 'This file cannot be repaired automatically.', true);
+    if (folderGone && state.report.canRepair) {
+      const t = `Your usual save folder (${SET.outputFolder}) isn’t available right now, so the repaired copy will be saved next to the original.`;
+      log(t, true); showNotice('info', t);
+    }
   } catch (e) {
     const cancelled = isCancel(e);
     failPhase(cancelled); log(cancelled ? 'The check was cancelled.' : 'Error: ' + rawMsg(e), true);

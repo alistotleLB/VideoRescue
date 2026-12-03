@@ -126,7 +126,7 @@ function readTable(buf, box, kind) {
 }
 
 /** Parse a moov box into track descriptions with their chunk layout. */
-function parseMoov(buf) {
+function parseMoov(buf, fileSize = Infinity) {
   const moov = { dataStart: 0, end: buf.length };
   const tracks = [];
   for (const trak of boxes(buf, moov.dataStart, moov.end)) {
@@ -144,7 +144,11 @@ function parseMoov(buf) {
     const entry = stsd ? parseSampleEntry(buf, stsd) : null;
     const stsz = child(buf, stbl, 'stsz');
     let sizes = [], fixedSize = 0;
-    if (stsz) { fixedSize = buf.readUInt32BE(stsz.dataStart + 4); const n = buf.readUInt32BE(stsz.dataStart + 8); if (!fixedSize) for (let i = 0; i < n; i++) sizes.push(buf.readUInt32BE(stsz.dataStart + 12 + i * 4)); else sizes = new Array(n).fill(fixedSize); }
+    if (stsz) {
+      fixedSize = buf.readUInt32BE(stsz.dataStart + 4); const n = buf.readUInt32BE(stsz.dataStart + 8);
+      // a damaged count must not make us build a table bigger than the file could ever hold
+      if (fixedSize && n * fixedSize > fileSize) throw new Error('The clip\'s index is damaged (more samples than the file can hold)');
+      if (!fixedSize) for (let i = 0; i < n; i++) sizes.push(buf.readUInt32BE(stsz.dataStart + 12 + i * 4)); else sizes = new Array(n).fill(fixedSize); }
     const stts = readTable(buf, child(buf, stbl, 'stts'), 'stts') || [];
     const stsc = readTable(buf, child(buf, stbl, 'stsc'), 'stsc') || [];
     const offsets = readTable(buf, child(buf, stbl, 'stco'), 'stco') || readTable(buf, child(buf, stbl, 'co64'), 'co64') || [];
@@ -181,7 +185,7 @@ function readReference(file) {
     const moovBox = top.find(b => b.type === 'moov');
     if (!moovBox) throw new Error('The reference clip has no index (moov) either — choose a clip that plays');
     const buf = Buffer.from(r.get(moovBox.dataStart, moovBox.end - moovBox.dataStart));
-    const tracks = parseMoov(buf);
+    const tracks = parseMoov(buf, r.size);
     const ftyp = top.find(b => b.type === 'ftyp');
     return { tracks, ftyp: ftyp ? Buffer.from(r.get(ftyp.start, ftyp.size)) : null, brand: ftyp ? r.get(ftyp.dataStart, 4).toString('latin1') : '' };
   } finally { r.close(); }
@@ -524,7 +528,8 @@ async function writeRecovered(file, outPath, model, walk, { onProgress, signal, 
   // events in file order
   const ev = [];
   const maxPts = maxSeconds ? maxSeconds * 1e9 : Infinity;
-  const shift = Math.max(0, ...walk.video.map((au, i) => i - au.display));
+  // a loop, not Math.max(...list): spreading a long recording's frames (≈130,000+) overflows the stack
+  let shift = 0; walk.video.forEach((au, i) => { if (i - au.display > shift) shift = i - au.display; });
   walk.video.forEach((au, i) => { const ptsNs = (au.display) * frameNs; if (ptsNs <= maxPts) ev.push({ pos: au.pos, size: au.size, track: 1, tsNs: ptsNs, key: au.key, dtsIdx: i }); });
   audioTracks.forEach((t, i) => {
     const e = t.entry; let samples = 0;
@@ -580,7 +585,10 @@ async function writeRecovered(file, outPath, model, walk, { onProgress, signal, 
     await out.close();
     fs.truncateSync(outPath, total);
     return { tracks, durationMs: maxTs + frameNs / 1e6, blocks: n, bytes: total, shift };
-  } finally { await reader.close(); }
+  } finally {
+    await reader.close();
+    await out.close().catch(() => {});      // on Cancel or an error the output file must not stay open (closing twice is harmless)
+  }
 }
 
 function estimateFrames(t, bytes) {
@@ -634,7 +642,7 @@ async function finalizeOrphan(ff, interPath, outPath, recTracks, model, { signal
       const prime = Math.round((src.mediaTime || 0) * (src.entry.sampleRate / (src.timescale || src.entry.sampleRate)));
       const r = await ff.run(['-y', '-v', 'error', '-i', interPath, '-map', `0:a:${ai}`, ...(prime > 0 ? ['-af', `atrim=start_sample=${prime},asetpts=N/SR/TB`] : []),
         '-c:a', 'pcm_s24le', '-f', 'wav', wav], { timeoutMs: 6 * 3600e3, signal });
-      if (r.code !== 0 || !fs.existsSync(wav)) throw new Error('Could not decode the AAC audio: ' + r.stderr.slice(-300));
+      if (r.code !== 0 || !fs.existsSync(wav)) throw ff.writeError(r.stderr, 'Could not decode the AAC audio');
       inputs.push('-i', wav); maps.push('-map', `${inputs.length / 2 - 1}:a:0`);
     } else maps.push('-map', `0:a:${ai}`);
     ai++;
@@ -643,7 +651,8 @@ async function finalizeOrphan(ff, interPath, outPath, recTracks, model, { signal
   const tag = model.vc.codec === 'hevc' && ext !== '.mkv' ? ['-tag:v', 'hvc1'] : [];
   const fmt = ext === '.mov' ? ['-f', 'mov'] : ext === '.mp4' ? ['-f', 'mp4'] : [];
   const r = await ff.run(['-y', '-v', 'error', ...inputs, ...maps, '-c', 'copy', ...tag, ...fmt, outPath], { timeoutMs: 6 * 3600e3, signal });
-  if (!fs.existsSync(outPath) || fs.statSync(outPath).size < 1024) throw new Error('Could not write the final file: ' + r.stderr.slice(-400));
+  // ffmpeg stopping half-way (drive full, drive gone) leaves a file that looks finished: its exit code is what counts
+  if (r.code !== 0 || !fs.existsSync(outPath) || fs.statSync(outPath).size < 1024) throw ff.writeError(r.stderr, 'Could not write the final file');
   return { output: outPath, decodedAac: temps.length };
   } finally { for (const f of temps) { try { fs.unlinkSync(f); } catch (_) { /* */ } } }
 }

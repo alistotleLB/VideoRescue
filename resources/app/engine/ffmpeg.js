@@ -60,4 +60,15 @@ function run(args, { input, wantStdout = false, onStdout, timeoutMs = 120000, si
 
 function cancelled() { const e = new Error('Cancelled'); e.cancelled = true; return e; }
 
-module.exports = { findFfmpeg, setFfmpeg, run, cancelled };
+/** ffmpeg's words for "the output could not be written" (as opposed to damage in the input, which a salvage expects). */
+// Only output-side messages: a generic "I/O error" can also come from a failing SOURCE drive, where the salvage is still worth keeping.
+const WRITE_FAILED = /No space left on device|Error writing trailer|Error submitting a packet to the muxer|av_interleaved_write_frame\(\)|Error opening output file|Could not write header/i;
+const writeFailed = stderr => WRITE_FAILED.test(stderr || '');
+/** The error for an ffmpeg run that could not write its output. "ENOSPC" lets the page say the drive is full. */
+function writeError(stderr, what) {
+  const tail = String(stderr || '').trim().slice(-400);
+  if (/No space left on device/i.test(tail)) return new Error(`ENOSPC: ${what}: the drive ran out of free space`);
+  return new Error(`${what}${tail ? ': ' + tail : ''}`);
+}
+
+module.exports = { findFfmpeg, setFfmpeg, run, cancelled, writeFailed, writeError };

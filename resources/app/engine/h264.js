@@ -546,7 +546,6 @@ async function recoverH264(packets, o = {}) {
     dipRes = findDip();
   }
   const cqps = [...curve.keys()].sort((a, b) => a - b), cs = cqps.map(v => curve.get(v));
-  if (process.env.VR_DEBUG) console.log("CQP curve", cqps.map((c, i) => c + ":" + cs[i].toFixed(4)).join(" "));
   // The correct offset shows up as a sharp local dip in blockiness (wrong offsets
   // mis-scale the chroma residual). Noisy/flat content gives no dip -> default 0.
   const bestDip = dipRes.bestDip, bi = dipRes.best === null ? -1 : cqps.indexOf(dipRes.best);

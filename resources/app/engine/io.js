@@ -115,7 +115,11 @@ class StagedWriter {
   async _rotate() {
     if (!this.fill) return;
     const idx = this.cur, len = this.fill, at = this.flushedTo;
-    this.inflight[idx] = this._write(this.stages[idx], len, at);
+    const w = this._write(this.stages[idx], len, at);
+    // A failed background write (drive full) is reported by the next write()/flush(), never as an
+    // "unhandled rejection", which would crash the command-line engine before it can clean up.
+    w.catch(() => {});
+    this.inflight[idx] = w;
     this.flushedTo += len;
     this.cur = 1 - this.cur; this.fill = 0;
     if (this.inflight[this.cur]) { await this.inflight[this.cur]; this.inflight[this.cur] = null; }
@@ -137,7 +141,17 @@ class StagedWriter {
     for (let i = 0; i < 2; i++) if (this.inflight[i]) { await this.inflight[i]; this.inflight[i] = null; }
   }
   async patch(at, buf) { await this.flush(); fs.writeSync(this.fd, buf, 0, buf.length, at); }
-  async close() { await this.flush(); fs.closeSync(this.fd); }
+  /** Flushes and closes. The file is closed even when a write failed (the error is still thrown); closing twice is harmless. */
+  async close() {
+    if (this.fd == null) return;
+    let closeErr = null;
+    try { await this.flush(); } finally {
+      await Promise.allSettled(this.inflight.filter(Boolean));   // never close under a write still in flight
+      const fd = this.fd; this.fd = null;
+      try { fs.closeSync(fd); } catch (e) { closeErr = e; }
+    }
+    if (closeErr) throw closeErr;           // Windows can report a failed write only now (network drives): never call the copy finished
+  }
 }
 
 module.exports = { PrefetchReader, HeaderReader, StagedWriter };

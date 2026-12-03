@@ -6,13 +6,13 @@ Read this before doing anything. Claude updates it at the end of every session.
 A Windows desktop app that repairs damaged or unfinished video files (MKV rebuild, lost-index MP4/MOV, salvage of other containers) without touching the original unless asked.
 
 ## Current state            (rewritten every session, 15 lines max)
-Works:   3.2.0 RELEASED 2026-12-02 (https://github.com/alistotleLB/VideoRescue/releases/tag/v3.2.0). v3.2.0 builds with one command (`npm run dist`) into a branded installer that updates itself (VideoRescue-Setup.exe) and a one-file portable version (VideoRescue-Portable.exe). About shows the update status, "See what's new" and "Restart to update"; the portable copy says it doesn't update itself. On GitHub: https://github.com/alistotleLB/VideoRescue (public) with README, screenshots, licence. Everything from before still stands (22 audit findings, Ali's follow-ups, right panel).
-         Checked on the final build, all quietly: engine 27/27, interface 24/24 on the built app, portable exe 9/9, install + self-update end to end 14/14 (an old test copy installed on a hidden desktop found, downloaded and installed 3.2.0, then was removed).
+Works:   3.2.1 built and tested, NOT committed or released yet (2026-12-04): fixes from the technical audit (7 findings + small ones), see Log. 3.2.0 is the public release (https://github.com/alistotleLB/VideoRescue/releases/tag/v3.2.0): branded installer that updates itself, portable exe, README.
+         Checked on the 3.2.1 build, all quietly: engine 36/36, interface 25/25 on the built app, portable exe 9/9, install + self-update 14/14 (an installed 0.0.1 test copy updated itself to 3.2.1).
 Broken:  nothing known.
 Not done: code signing (Windows shows "Windows protected your PC"); the time-based "repair strip" redesign; older feature list (batch queue, full-file check, video-only MP4 rebuild, report export, Electron upgrade from 38).
-Next:    Ali runs checklist C3 (install from the README button). The next version starts in a fresh session.
-Not yet tried by Ali: everything in 3.1.1 and 3.2.0, the installer, the portable exe, updating.
-Waiting on Ali: checklist C3; whether he wants the redesign.
+Next:    Ali decides: commit 3.2.1, then release it (the first real update from GitHub, 3.2.0 -> 3.2.1, is checklist C3 step 7). Start the next piece in a fresh session.
+Not yet tried by Ali: everything in 3.1.1, 3.2.0 and 3.2.1, the installer, the portable exe, updating.
+Waiting on Ali: commit/release of 3.2.1; checklist C3; whether he wants the redesign.
 
 ## Ali's goals              (his exact words, dated; never reworded)
 "Please go over this project, and asess it from the grounds up. 1- predict any potential problems 2- propose enhancements, features. 3- Propose debugs." - Ali, 2026-11-22
@@ -54,6 +54,10 @@ Out: the old 3.1.0 installer (its script was never in this folder; replaced by t
 - (2026-12-02) Version stays 3.2.0 for the first GitHub release (3.2.0 was never published); the fifth What's-new line became "Updates that install themselves". Claude's call, shown to Ali with the release question.
 - (2026-12-02) README screenshots use made-up footage: six generated stills in tools/sample (Codex/Astra), turned into a clip by tools/readme-shots.cjs. Why: colour bars look like a test, and Ali's own videos are private.
 - (2026-12-02) Installer look follows the app (near-black, icon, damage strip before/after). Not put through three mockup directions: Claude's guess that it is the existing look applied, not a new design.
+- (3.2.1, 2026-12-04) ffmpeg's exit code decides: a write that fails (or a salvage copy with no length, i.e. unfinished) is never given the finished name. Salvage remux keeps a non-zero exit only when the copy is complete, because damaged input often makes ffmpeg complain. Why: audit finding 2.
+- (3.2.1) A missing usual save folder (unplugged drive) is not an error: the copy goes next to the original and the page says so. Why: the old error said "can't find this file", which sounds like the original is gone.
+- (3.2.1) settings.json is written to .tmp and swapped in; the loader falls back to the .tmp. Why: a crash mid-save reset everything.
+- (3.2.1) Old audit notes moved to docs/history/; the two unused README.txt files deleted; _backup/ kept on this PC but not in the public repo. Claude's call under Ali's "Fix all".
 - (3.2.0) Test switches need a development copy (tests/ui.js next to the exe). Why: so an installed app can't be made invisible or pointed at another URL by an environment variable. Installers must not ship tests/.
 - (3.2.0) Version 3.2.0, CHANGELOG.md inside resources/app (the one source for "What's new").
 - (3.2.0, Ali 2026-12-02) Space needed for a new copy = the data still in the file (size minus the missing amount) + 5%, plus the usual 256 MB margin; the camera-rebuild plan is unchanged. Why: a 28 GB file with most of it missing repaired to 700 MB but was refused on a drive with 15 GB free. If the estimate ever runs short, the write stops, the partial copy is deleted and the page says the drive ran out of space.
@@ -76,7 +80,7 @@ Test:  `npm test` = engine tests + UI checks on the BUILT app (`node tests/ui.js
        Older screenshot script still works: env VR_AUTOTEST=<file> VR_SHOTS=<dir> [VR_SETTINGS=1] [VR_MODE=inplace] [VR_STOP_AFTER_ANALYZE=1] plus `--user-data-dir=<temp folder>`, then run VideoRescue.exe.
 How it fits together: docs/ARCHITECTURE.md.
 Save points: git repo since 2026-12-02 (first commit b297a8e = 3.1.1 before the UI work). GitHub: https://github.com/alistotleLB/VideoRescue (public).
-Backup of the original 3.1.0 code: `_backup/app-3.1.0-original`.
+Backup of the original 3.1.0 code: `_backup/app-3.1.0-original` (on this PC only; taken out of the public repo on 2026-12-04, still in git history before that).
 
 ## Machine and tool quirks  (add the moment a trap is found)
 - Three copies of the app exist (Desktop\My Software = 3.1.0 and owns the right-click menu, Desktop\My Software - Workspace = 3.1.1, Desktop\delete = older).
@@ -112,6 +116,8 @@ Storage: test files in %TEMP%\videorescue-tests and the session scratchpad.
 | Portable exe as shipped | node tools/portable-check.cjs | 9/9: starts, own FFmpeg, says it doesn't update itself, survives a second start | Claude | PASS 9/9 (2026-12-02) |
 | Install + self-update, end to end | node tools/update-e2e.cjs | 14/14: branded installer pages, old copy downloads and installs the new one, nothing in front, right-click menu unchanged | Claude | PASS 14/14 (2026-12-02) |
 | A real installed copy updates from GitHub | Ali: checklist C3 (needs a second release) | offers the new version, installs, shows What's new | Claude | not run — only possible once 3.2.1 or later exists |
+| Technical audit fixes (T1-T9: 45-min lost-index MP4, ffmpeg write failures, disk full, in-place cut between blocks, damaged time scale, Undo when already original, missing save folder) | node tests/run.js T | all pass | Claude | PASS 9/9 (2026-12-04) |
+| Automatic suite after 3.2.1 | npm test | 36/36 engine, 25/25 UI on the built app | Claude | PASS (2026-12-04) |
 | Ali: checklist C1 | below | all OK | Ali | not run (superseded by C2) |
 | Ali: checklist C2 | below | all OK | Ali | not run |
 
@@ -150,10 +156,10 @@ Storage: test files in %TEMP%\videorescue-tests and the session scratchpad.
 ## Ali's notes               (every request/feedback, word for word)
 | Id | Date | Ali's words | Status |
 |----|------|-------------|--------|
-| N-001 | 2026-11-22 | "Please go over this project, and asess it from the grounds up. 1- predict any potential problems 2- propose enhancements, features. 3- Propose debugs. Use Project keeper and frontend design skills." | done 2026-11-22 (ASSESSMENT-2026-11-22.md) |
+| N-001 | 2026-11-22 | "Please go over this project, and asess it from the grounds up. 1- predict any potential problems 2- propose enhancements, features. 3- Propose debugs. Use Project keeper and frontend design skills." | done 2026-11-22 (docs/history/ASSESSMENT-2026-11-22.md) |
 | N-002 | 2026-11-22 | "Execute all the fixes proposed above , use any skills that will help with the implementation of these changes." | done 2026-11-22 (3.1.1) — guessed: "fixes" = sections A + D problems, not the C features / redesign |
 
-| N-003 | 2026-12-02 | "I want to prepare this product for public release via github and as a windows app. Use the below prompt to audit the UI, and use the devibify skill to make the design more original. … Use helpers where benefitial." (with a pasted 6-step audit prompt) | audit done 2026-12-02 (UI-AUDIT.md); release work not started |
+| N-003 | 2026-12-02 | "I want to prepare this product for public release via github and as a windows app. Use the below prompt to audit the UI, and use the devibify skill to make the design more original. … Use helpers where benefitial." (with a pasted 6-step audit prompt) | audit done 2026-12-02 (docs/history/UI-AUDIT.md); release work not started |
 | N-004 | 2026-12-02 | "apply all. Use helpers where benefitial." | done 2026-12-02 (3.2.0) — guessed: "all" = the 22 findings, not the optional redesign |
 
 | N-005 | 2026-12-02 | "Save it .. but first I noticed some stuff .. 1- I got a not enough disk space error to repar. … the final repaied file was only 700mb .. which could have fit on the drive. Is there a way to avoid this? 2 - Hide the sample clip option under advanced. Also place the technical log under that. 3 - Hide explanations into tool tips on hover. 4 - In the settings page, I prefer the old Next to Original and In a folder button design." | done 2026-12-02 — guessed: "explanations" = the side-panel option explanations (Settings keeps its own); committed as the second save point |
@@ -161,6 +167,9 @@ Storage: test files in %TEMP%\videorescue-tests and the session scratchpad.
 | N-006 | 2026-12-02 | "I still need to improve the right panel .. it's too messy and disorienting.. Use the attached mockup for design reference .." (mockup image of the panel) | done 2026-12-02, saved as 4b0ee7e — guessed: the mockup is a design reference, so the app's agreed words ("holes", "graphics card") stay |
 
 | N-007 | 2026-12-02 | "Package VideoRescue as a windows app, and add it to github." Answers to two questions: repository name "VideoRescue (Recommended)", visibility "Public (Recommended)". | done 2026-12-02: build, installer, self-update, portable, README, public repo, release v3.2.0 published on his "Publish now" — guessed: version stays 3.2.0; installer look without three mockups; made-up footage for screenshots |
+
+| N-008 | 2026-12-04 | "run the technical-audit skill on this project. Use Astra for second opinions." | done 2026-12-04: 7 findings + small ones, report in chat |
+| N-009 | 2026-12-04 | "Fix all" | done 2026-12-04 (3.2.1, not committed) — guessed: "all" = the 7 findings and the small cleanups list |
 
 ### Approved and locked     (changing these needs Ali's yes)
 - (none)
@@ -174,15 +183,16 @@ Storage: test files in %TEMP%\videorescue-tests and the session scratchpad.
 - The portable exe could wipe its own files when started twice (right-click menu) / cause: electron-builder's default unpack folder is shared by every start / rule: `portable.unpackDirName: true`, and try shipped artefacts the way users start them (tools/portable-check.cjs), not only win-unpacked. Found by the Codex review.
 - Two first-run test failures were test mistakes (bundled ffmpeg has no lavfi; fixture wiped the mdat marker) / rule: check a RED failure fails for the intended reason before writing the fix.
 
-## Handoff                   (replaced each session)
-STATE     3.2.0 is released: public repo alistotleLB/VideoRescue (branch main, tag v3.2.0) with VideoRescue-Setup.exe, its blockmap, VideoRescue-Portable.exe and latest.yml. release\ holds the same files (the ones the tests ran on). "My Software" copy is still 3.1.0 and owns the right-click menu; nothing was installed on this PC (the test copy was removed).
-CHANGED   New: root package.json + package-lock.json, build/ (installer.nsh, icon, artwork), scripts/build.cjs + publish.cjs, tools/ (installer-art, installer-check.ps1, update-e2e.cjs, portable-check.cjs, hidden-run.ps1, readme-shots.cjs, sample/), resources/app/updater.js, README.md, docs/DEVELOPING.md, docs/RELEASE-NOTES-3.2.0.md, docs/img/. Changed: main.js (updater, portable-aware exe path, shortcut and right-click fixes), preload.js, screens.js, index.html (Restart to update), tests/ui.js (--built, self-update check), CHANGELOG line 5, READMEs, ARCHITECTURE.md.
-TESTS     engine 27/27; UI 24/24 on release/win-unpacked; portable 9/9; install + update 14/14. No test window came to the front in any run; right-click menu entry unchanged.
-OPEN      Not seen by a machine: a real update from GitHub between two published versions (C3 step 7), the uninstaller's pages, SmartScreen on a downloaded copy. Unsigned: no certificate. The first four commits carry the placeholder email videorescue@localhost.
-TRIED     Headless Edge for the installer artwork saved nothing; Electron off screen works.
-FINDINGS  electron-updater works from app.asar in Electron 38 (proved by update-e2e). Codex review (Sol): 8 findings, 5 fixed (portable unpack folder, Start-menu shortcut of another copy, win-unpacked mistaken for an installed copy, right-click menu after reinstall, existing remote tag); not taken: code signing (no certificate), busy flag kept in the page, missing cached installer.
-NEXT      Ali runs C3. For the next version: fresh session, raise the version, CHANGELOG section, docs/RELEASE-NOTES-<v>.md, `npm run dist`, `npm test`, the two slow checks if the update or start-up code changed, `npm run release -- --built`. The first real update (3.2.0 -> next) is the one path no machine has seen: watch it on Ali's installed copy.
+- Long recordings broke a rebuild that every test passed / cause: `Math.max(...frames)` overflows past ~120,000 items and the test videos were 2 minutes long / rule: keep one long (45 min, tiny picture) fixture in the engine tests; never spread per-frame lists.
 
+## Handoff                   (replaced each session)
+STATE     3.2.1 is built in release\ and fully tested but NOT committed or released. 3.2.0 is the public release. Nothing installed on this PC (the e2e test copy was removed).
+CHANGED   Engine: mp4.js + mp4noref.js (no Math.max spread; index sanity; writer always closed; ffmpeg exit code), ffmpeg.js (writeFailed/writeError), repair.js (remux exit code + unfinished-copy check, missing output folder), io.js (StagedWriter errors and close), mkv.js (cut between blocks in place, time scale check, Undo when already original), h264.js (debug line out). App: main.js (save folder fallback, settings .tmp swap + fallback load, no navigation), updater.js (no fake download when electron-updater is missing), renderer/app.js (save-folder notice). scripts/build.cjs (portable version + blockmap checks). tests: run.js T1-T9, fixtures.js (45-min fixture), ui.js save-folder-missing. Version 3.2.1, CHANGELOG, docs/RELEASE-NOTES-3.2.1.md, ARCHITECTURE.md rules, DEVELOPING.md. Repo: docs/history/, README.txt x2 deleted, _backup untracked.
+TESTS     engine 36/36; UI 25/25 on the built app; portable 9/9; install + update 14/14 (0.0.1 -> 3.2.1). Nothing came to the front.
+OPEN      Not seen by a machine: a real GitHub update 3.2.0 -> 3.2.1 (C3 step 7), uninstaller pages, SmartScreen. The no-sample MP4 route with partly surviving tables (mp4noref.js:546) was fixed by inspection; no long fixture for it.
+TRIED     Checking the blockmap by BLAKE2b checksum: Node can't make the 18-byte digest; the build checks its total size instead.
+FINDINGS  Electron's utility process does not crash on unhandled rejections (plain Node does), so the disk-full crash only hit the CLI. A killed ffmpeg MKV shows "Duration: N/A"; a finished one shows its length.
+NEXT      Ali: commit 3.2.1? then release (npm run release -- --built). Then fresh session.
 ## Log                       (append only, dated, real numbers; always last)
 - 2026-11-22 project file created. Found: Electron 38.8.6, app 3.1.0, bundled FFmpeg n7.1 (LGPL slim), Node 24.21 on PATH, WinGet ffmpeg on PATH. No git, no build scripts in folder. Full assessment written; 9 tests run (4 pass, 5 fail as listed).
 - 2026-11-22 3.1.1: fixed A1–A12 + small issues + interface problems (flat health map, check points by time with after-hole points, empty-state panel, Advanced fold, collapsible log, output name/folder, focus outlines, reduced motion, text contrast 4.0→5.0:1+, codec names). Also found and fixed: verify check points shifted by the file's start time. Tests 4/26 → 26/26. Backup at _backup/app-3.1.0-original.
@@ -191,3 +201,5 @@ NEXT      Ali runs C3. For the next version: fresh session, raise the version, C
 - 2026-12-02 (evening) Right panel rebuilt to Ali's mockup. UI 23/23, engine 27/27. Saved as 4b0ee7e.
 - 2026-12-02 (night) Packaging and GitHub (N-007). electron-builder 26.18 + electron-updater 6, Electron 38.8.6, app left in resources/app. Installer 100.6 MB, portable 92.9 MB. Engine 27/27, UI 24/24 on the built app, portable 9/9, install + self-update 14/14, all quiet. Codex: stills for the README footage (Astra) and a code review (Sol, 5 of 8 findings fixed). Public repo created and pushed. Not checked: a real GitHub-to-installed update between two releases, uninstaller pages, SmartScreen.
 - 2026-12-02 (night) 3.2.0 published on Ali's "Publish now" with `npm run release -- --built` (the tested files, commit 31ad1dd). Checked after publishing: 4 assets (installer 105,528,956 bytes, portable 97,363,294), releases/latest/download/latest.yml says 3.2.0 and its sha512 matches the local installer, both README download links answer with the right sizes.
+- 2026-12-04 Technical audit (N-008), Astra second opinions on engine and app (24 claims, checked one by one). Reproduced: 45-min 60 fps lost-index MP4 analysed as ready then failed ("Maximum call stack size exceeded" at mp4.js:527; limit 120k-150k frames in Node and Electron); disk-full crash of the CLI writer (app's engine process catches it). Engine 27/27, UI 24/24 before changes.
+- 2026-12-04 3.2.1 (N-009 "Fix all"): all 7 findings + small cleanups. Astra review of the diff: 7 points, 5 fixed (time scale upper bound, close() error on Windows, I/O error from a failing source, settings fallback, save folder = original's folder). New tests T1-T9 + UI save-folder-missing. Engine 36/36, UI 25/25 built, portable 9/9, install + update 14/14. Not committed.

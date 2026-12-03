@@ -14,7 +14,7 @@ For people who want to build VideoRescue themselves or change its code. To just 
 npm install          # Electron, the builder, and the app's one runtime package (electron-updater)
 npm start            # run the app from source
 npm run dist         # build release/VideoRescue-Setup.exe, release/VideoRescue-Portable.exe and release/win-unpacked
-npm test             # 27 engine tests, then the interface checks on the freshly built app
+npm test             # 36 engine tests, then the interface checks on the freshly built app
 ```
 
 - The app's code is in `resources/app` (plain JavaScript, no bundler). Its `package.json` holds the one version number.

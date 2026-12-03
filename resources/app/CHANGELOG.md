@@ -2,6 +2,12 @@
 
 What changed in each version of VideoRescue. The app shows the newest section in “What’s new”.
 
+## 3.2.1 — 2026-12-04
+- Long recordings: cut-off camera, phone and screen recordings of 40 minutes or more can now be repaired.
+- Honest results: if the drive fills up or is unplugged while saving, the unfinished copy is removed and the app says so, instead of keeping a file that looks finished.
+- Missing save folder: when your usual save folder isn’t available (say, an unplugged drive), the copy goes next to the original and the app tells you.
+- General performance and stability improvements.
+
 ## 3.2.0 — 2026-12-02
 - Clear answers: plain words everywhere, and a cancelled or failed repair says what happened and whether your original is safe.
 - Result first: after a repair, the result and “Play repaired video” are at the top of the window.

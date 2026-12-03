@@ -393,6 +393,9 @@ async function repair(report, { output, mode = 'rebuild', trimToKeyframe = true,
   if (samePath(out, report.file) || samePath(part, report.file)) {
     throw new Error('The repaired copy can’t be saved over the original damaged file. Choose a different name or folder.');
   }
+  // a save folder on an unplugged drive must not end in "can't find this file", which sounds like the original is gone
+  let outDirOk = false; try { outDirOk = fs.statSync(path.dirname(out)).isDirectory(); } catch (_) { /* missing */ }
+  if (!outDirOk) throw new Error(`The folder for the repaired copy (${path.dirname(out)}) isn’t available — its drive may be unplugged. Choose another place to save it.`);
   const need = spaceNeeded(report);
   const di = driveInfo(report.file, out, need);
   if (!di.outputFits) {
@@ -444,6 +447,14 @@ async function writeRepair(report, part, { out, trimToKeyframe, keepBroken, emit
     const r = await ff.run(['-y', '-v', 'error', '-err_detect', 'ignore_err', '-fflags', '+genpts+discardcorrupt+igndts', '-i', report.file,
       '-map', '0', '-c', 'copy', '-ignore_unknown', '-max_muxing_queue_size', '4096', '-f', 'matroska', part], { timeoutMs: 6 * 3600 * 1000, signal });
     if (!fs.existsSync(part) || fs.statSync(part).size < 1024) throw new Error('ffmpeg could not salvage this file:\n' + r.stderr.slice(-800));
+    if (r.code !== 0) {
+      // Damage in the input is expected here; a failure to WRITE the copy (drive full, drive gone) is not.
+      if (ff.writeFailed(r.stderr)) throw ff.writeError(r.stderr, 'The salvaged copy could not be written');
+      // A copy ffmpeg did not finish has no length in its header: it must never get the finished name.
+      const pr = await ff.run(['-v', 'info', '-i', part], { timeoutMs: 60000, signal, softTimeout: true });
+      if (!/Duration: \d/.test(pr.stderr)) throw new Error('ffmpeg stopped before the salvaged copy was finished:\n' + r.stderr.slice(-600));
+      log(`ffmpeg reported problems (exit code ${r.code}) but the salvaged copy is complete.`);
+    }
     log('Remux finished.');
     return { bytes: fs.statSync(part).size, seconds: (Date.now() - t0) / 1000 };
   }
@@ -559,7 +570,6 @@ async function verify(file, { emit = () => {}, durationMs, gpu = false, signal, 
   });
   const checks = results.map(r => r.check), thumbs = results.map(r => r.thumb).filter(Boolean);
   const ok = checks.every(c => c.errors === 0);
-  if (process.env.VR_DEBUG) console.log(JSON.stringify(checks));
   emit({ type: 'log', msg: `Verification: ${checks.filter(c => !c.errors).length}/${checks.length} test points decode without errors (${((Date.now() - t0) / 1000).toFixed(1)} s${gpu ? ', GPU decoding' : ''}).` });
   return { ok, streams, duration: fmtTime(end * 1000), start: fmtTime(start * 1000), startS: start, endS: end, checks, thumbs, size: fmtBytes(fs.statSync(file).size), gpu };
 }

@@ -45,7 +45,7 @@ function setUpUpdates(o) {
   const hasFeed = (() => { try { return fs.statSync(path.join(process.resourcesPath || '', 'app-update.yml')).isFile(); } catch (_) { return false; } })();
   const real = quiet && process.env.VR_UPDATE_KIND === 'real';
   const installed = hasFeed && !portable && (() => { try { return fs.readdirSync(path.dirname(process.execPath)).some(n => /^Uninstall .+\.exe$/i.test(n)); } catch (_) { return false; } })();
-  const kind = quiet ? (real || process.env.VR_UPDATE_KIND === 'installed' ? 'installed' : 'portable') : (app.isPackaged && installed ? 'installed' : 'portable');
+  let kind = quiet ? (real || process.env.VR_UPDATE_KIND === 'installed' ? 'installed' : 'portable') : (app.isPackaged && installed ? 'installed' : 'portable');
   let update = { state: repoUrl() ? 'idle' : 'unset', kind };
   let autoUpdater = null, playing = false;
 
@@ -69,7 +69,7 @@ function setUpUpdates(o) {
       if (!/^\d+\.\d+\.\d+/.test(version)) return set({ state: 'error' });
       if (!newer(version, app.getVersion())) return set({ state: 'latest' });
       const found = { version, notes: noteItems(rel.body), url: repoUrl() + '/releases/latest' };
-      if (kind !== 'installed') return set({ state: 'available', ...found });
+      if (kind !== 'installed' || !quiet) return set({ state: 'available', ...found });
       // quiet test run of an installed copy: play the download through, with no network and nothing installed
       playing = true;
       for (const percent of [0, 42, 100]) { set({ state: 'downloading', ...found, percent }); await new Promise(r => setTimeout(r, 350)); }
@@ -95,6 +95,8 @@ function setUpUpdates(o) {
 
   if (kind === 'installed' && (!quiet || real)) {
     try { ({ autoUpdater } = require('electron-updater')); } catch (_) { autoUpdater = null; }
+    // the update component is missing (a broken build): say what a portable copy says, never pretend to download
+    if (!autoUpdater) { kind = 'portable'; update = { ...update, kind }; }
     if (autoUpdater) {
       const about = info => ({ version: info.version, notes: noteItems(info.releaseNotes), url: repoUrl() + '/releases/tag/v' + info.version });
       autoUpdater.autoDownload = true;

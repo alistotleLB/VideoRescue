@@ -261,6 +261,22 @@ check('remembers-and-guards', async t => {
   t.ok(!(await a.ev(`document.getElementById('setContext').disabled`)) && !/available on Windows/.test(await a.text()), 'changing one setting does not grey out the right-click switch');
 });
 
+check('save-folder-missing', async t => {
+  const gone = path.join(fx.DIR, 'run', 'unplugged-' + Date.now(), 'Repaired videos');
+  const a = await launch({ settings: { outputFolder: gone } }); t.app = a;
+  const f = fx.fresh('holes', null, 'Ferry crossing.mkv');
+  await a.open(f);
+  const notice = await a.ev(`document.getElementById('notice').classList.contains('hidden') ? '' : document.getElementById('noticeText').textContent`);
+  t.ok(/usual save folder .* isn’t available right now/.test(notice) && notice.includes(gone), 'says the usual save folder is not there: "' + notice + '"');
+  t.ok(path.dirname(await a.ev('state.output')) === path.dirname(f), 'the copy goes next to the original instead');
+  await a.shot('41-save-folder-missing');
+  await a.repair();
+  t.ok(await a.ev(visible('#resultCard')) && fs.existsSync(await a.ev('state.output')), 'the repair works');
+  await a.ev(`document.getElementById('optTrim').click()`); await sleep(400);   // saves the settings file
+  t.ok(!fs.existsSync(path.join(a.ud, 'settings.json.tmp')) && (s => s.outputFolder === gone && s.trim === false)(JSON.parse(fs.readFileSync(path.join(a.ud, 'settings.json'), 'utf8'))),
+    'settings are saved whole, with no temporary file left, and the usual folder is kept for next time');
+});
+
 check('tips-and-advanced', async t => {
   const a = await launch(); t.app = a;
   await a.open(fx.fresh('holes', null, 'Harbour interview - camera A.mkv'));

@@ -20,3 +20,6 @@ node_modules/
 Thumbs.db
 desktop.ini
 .claude/settings.local.json
+
+# Old code kept on this PC only (not on GitHub)
+/_backup/

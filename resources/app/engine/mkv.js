@@ -104,7 +104,14 @@ function readHeader(reader) {
       const off = dataStart - p;
       if (id === ID.Info) {
         res.info = raw;
-        for (const c of E.children(raw, off, raw.length)) if (c.id === ID.TimecodeScale) res.timescale = E.readUint(raw, c.dataStart, c.size);
+        for (const c of E.children(raw, off, raw.length)) {
+          if (c.id !== ID.TimecodeScale) continue;
+          const v = c.size >= 1 && c.size <= 8 ? E.readUint(raw, c.dataStart, c.size) : NaN;
+          // a damaged value (0, or a size that isn't 1-8 bytes) would scramble every time in the file or hang the writer: keep the standard 1 ms.
+          // Large values are legal (a time-lapse may tick in seconds), so only these are refused.
+          if (Number.isFinite(v) && v >= 1) res.timescale = v;
+          else res.issues.push(`Damaged timestamp scale (${c.size} bytes) — the standard 1 ms is used`);
+        }
       } else if (id === ID.Tracks) {
         const t = parseTracks(raw, off, raw.length);
         if (t.length) { res.tracks = t; res.tracksRaw = raw; } else res.issues.push('Tracks element unreadable');
@@ -606,7 +613,14 @@ async function planInPlace(path, opts) {
         if (nxt < 0) break;
         edits.voids.push([c.damagedAt, nxt - c.damagedAt]);
         pos = nxt;
-      } else { pos = c.end; tailStart = c.end; }
+      } else {
+        // cut off exactly between two blocks: the cluster still claims bytes past the end, where the new Cues go
+        if (c.truncated) {
+          edits.sizes.push({ at: c.sizeAt, width: c.sizeWidth, value: c.end - c.dataStart });
+          for (const crc of c.crc) edits.ids.push(crc);
+        }
+        pos = c.end; tailStart = c.end;
+      }
       if (opts.onProgress && pos - lastReport > 64 * 1024 * 1024) { lastReport = pos; opts.onProgress(pos / hr.size, { blocks: nBlocks, timeMs: S.lastTc * ts / 1e6 }); }
     }
     // voids must be at least 2 bytes; a 1-byte sliver is folded into the previous element when possible
@@ -690,6 +704,10 @@ function undoInPlace(path, journal) {
   }
   const fd = fs.openSync(path, 'r+');
   try {
+    // Already the original (the repair stopped before patching anything, or an earlier Undo finished but its
+    // journal was not renamed): nothing to write, and Undo must not refuse.
+    const same = (at, b) => { const cur = Buffer.alloc(b.length); return fs.readSync(fd, cur, 0, b.length, at) === b.length && cur.equals(b); };
+    if (fs.fstatSync(fd).size === size && recs.every(([at, b]) => same(at, b))) return;
     if (v2) {
       const newSize = j.readDoubleBE(16), want = j.subarray(24, 40);
       const changed = fs.fstatSync(fd).size !== newSize || (!want.equals(Buffer.alloc(16)) && !patchedHash(fd, recs).equals(want));

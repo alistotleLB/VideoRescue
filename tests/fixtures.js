@@ -23,6 +23,28 @@ function build() {
   return DIR;
 }
 
+/** A 45-minute, 60 fps recording (162,000 frames, tiny picture) and a short sample clip from the "same camera". Made once (~20 s). */
+function buildLong() {
+  const p = n => path.join(DIR, n);
+  if (!fs.existsSync(p('long.mp4')) || !fs.existsSync(p('long-sample.mp4'))) {
+    const src = ['-f', 'lavfi', '-i', 'testsrc2=size=96x64:rate=60', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000'];
+    const enc = ['-c:v', 'libx264', '-preset', 'ultrafast', '-g', '60', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '32k'];
+    ff([...src, '-t', '2700', ...enc, 'long.mp4']);
+    ff([...src, '-t', '5', ...enc, 'long-sample.mp4']);
+  }
+  return { full: p('long.mp4'), sample: p('long-sample.mp4') };
+}
+/** The long recording with its index (moov, at the end) cut off, as when a camera loses power. */
+function freshLongCut() {
+  const { full } = buildLong();
+  const d = path.join(DIR, 'run', 'long-' + Date.now()); fs.mkdirSync(d, { recursive: true });
+  const b = fs.readFileSync(full); let at = 0, moov = -1;
+  while (at + 8 <= b.length) { let s = b.readUInt32BE(at); if (s === 1) s = Number(b.readBigUInt64BE(at + 8)); if (b.toString('latin1', at + 4, at + 8) === 'moov') { moov = at; break; } if (s < 8) break; at += s; }
+  if (moov < 0) throw new Error('long.mp4 has no index at the end');
+  const f = path.join(d, 'Long recording.mp4'); fs.writeFileSync(f, b.subarray(0, moov));
+  return f;
+}
+
 /** Fresh damaged copy in its own folder (so outputs never collide between tests). */
 function fresh(kind, sub, name) {
   const d = path.join(DIR, 'run', sub || kind + '-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6));
@@ -44,4 +66,4 @@ function fresh(kind, sub, name) {
   return f;
 }
 
-module.exports = { build, fresh, DIR };
+module.exports = { build, fresh, buildLong, freshLongCut, DIR };

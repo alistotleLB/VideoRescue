@@ -83,13 +83,15 @@ function salvageTables(file, from, to, log) {
   const start = to - len;
   const buf = Buffer.allocUnsafe(len);
   const fd = fs.openSync(file, 'r');
-  try { fs.readSync(fd, buf, 0, len, start); } finally { fs.closeSync(fd); }
+  let fileSize;
+  try { fs.readSync(fd, buf, 0, len, start); fileSize = fs.fstatSync(fd).size; } finally { fs.closeSync(fd); }
   const t = findTables(buf, start);
   const tracks = [];
   for (const sz of t.filter(x => x.type === 'stsz')) {
     // stbl order: stts, ctts, stss, stsc, stsz, stco/co64
     const co = t.find(x => (x.type === 'stco' || x.type === 'co64') && x.pos >= sz.end && x.pos - sz.end < 64);
     if (!co) continue;
+    if (sz.sampleSize && sz.sampleSize * sz.count > fileSize) continue;   // a damaged count: more samples than the file can hold
     const sizes = new Uint32Array(sz.count);
     if (sz.sampleSize) sizes.fill(sz.sampleSize); else for (let i = 0; i < sz.count; i++) sizes[i] = buf.readUInt32BE(sz.pos + 20 + 4 * i);
     const offsets = new Array(co.count);
@@ -543,7 +545,9 @@ async function analyze(file, { gaps = [], hintW, hintH, log = () => {}, onProgre
   const timing = computeTiming(file, walk.video, vc, fpsInfo.fps, secsPerSample, log);
   if (onProgress) onProgress(1, {});
   const kept = walk.video.filter(a => !a.drop);
-  const durationMs = (Math.max(0, ...kept.map(a => a.pts)) + 1) / fpsInfo.fps * 1000;
+  // a loop, not Math.max(...list): spreading a long recording's frames (≈130,000+) overflows the stack
+  let lastPts = 0; for (const a of kept) if (a.pts > lastPts) lastPts = a.pts;
+  const durationMs = (lastPts + 1) / fpsInfo.fps * 1000;
   const audioSamples = aTrack ? walk.chunks.reduce((a, c) => a + (c && !inGap(c.pos, c.pos + c.size) ? c.n : 0), 0) : 0;
   return {
     file, size, mdat, codec, rec, vc: null, fps: fpsInfo, audio, aTrack: aTrack ? { sizes: aTrack.sizes, offsets: null } : null,
@@ -593,18 +597,20 @@ async function write(a, outPath, { onProgress, signal, maxBytes = Infinity, maxS
   const hdr = buildHeader({ tracks, timescale: 1e6, title: 'Recovered by VideoRescue', segmentSize: null, durationTs: (maxTs + frameNs) / 1e6 });
 
   const exe = ff.findFfmpeg(); if (!exe) throw new Error('ffmpeg not found');
+  // open the source BEFORE starting ffmpeg: if it has gone missing, no ffmpeg is left waiting for input
+  const fd = fs.openSync(a.file, 'r');
   const ext = require('path').extname(outPath).toLowerCase();
   const args = ['-y', '-v', 'error', '-f', 'matroska', '-i', 'pipe:0', '-map', '0', '-c', 'copy'];
   if (ext !== '.mkv' && a.codec === 'hevc') args.push('-tag:v', 'hvc1');
   args.push(outPath);
-  const proc = spawn(exe, args, { stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true });
+  let proc;
+  try { proc = spawn(exe, args, { stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true }); } catch (e) { fs.closeSync(fd); throw e; }
   let stderr = ''; proc.stderr.on('data', d => { stderr += d; if (stderr.length > 20000) stderr = stderr.slice(-10000); });
   const done = new Promise(res => proc.on('close', code => res(code)));
   const put = makePipeWriter(proc, () => stderr);
   const onAbort = () => { try { proc.kill(); } catch (_) { /* */ } };
   if (signal) { if (signal.aborted) onAbort(); else signal.addEventListener('abort', onAbort, { once: true }); }
 
-  const fd = fs.openSync(a.file, 'r');
   // read-ahead in big sequential slices
   const SL = 64 << 20; let slPos = -1, slBuf = Buffer.allocUnsafe(SL + (16 << 20)), slLen = 0;
   const readAt = (pos, len) => {
@@ -643,7 +649,7 @@ async function write(a, outPath, { onProgress, signal, maxBytes = Infinity, maxS
   const code = await done;
   if (signal) signal.removeEventListener('abort', onAbort);
   if (signal && signal.aborted) throw ff.cancelled();
-  if (code !== 0 || !fs.existsSync(outPath)) throw new Error('ffmpeg could not write the output: ' + stderr.slice(-600));
+  if (code !== 0 || !fs.existsSync(outPath)) throw ff.writeError(stderr, 'ffmpeg could not write the output');
   if (stderr.trim()) log('ffmpeg: ' + stderr.trim().split(/\r?\n/).slice(-3).join(' | '));
   return { output: outPath, blocks: n, durationMs: (maxTs + frameNs) / 1e6, bytes: fs.statSync(outPath).size };
 }

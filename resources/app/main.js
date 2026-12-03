@@ -31,13 +31,26 @@ function hadEarlierRun() {
   } catch (_) { return false; }
 }
 function loadSettings() {
-  try { settings = { ...DEFAULTS, ...JSON.parse(fs.readFileSync(SETTINGS_FILE(), 'utf8')) }; }
-  catch (_) { settings = { ...DEFAULTS }; firstRun = !hadEarlierRun(); }
+  const read = f => JSON.parse(fs.readFileSync(f, 'utf8'));
+  try { settings = { ...DEFAULTS, ...read(SETTINGS_FILE()) }; }
+  catch (_) {
+    try { settings = { ...DEFAULTS, ...read(SETTINGS_FILE() + '.tmp') }; }      // a save that was cut short: the complete copy
+    catch (__) { settings = { ...DEFAULTS }; firstRun = !hadEarlierRun(); }
+  }
   // the tour is for fresh installs only: anyone who already has settings from an older version never gets it on their own
   if (settings.tourDone === undefined) { settings.tourDone = !firstRun; settings.tourFileDone = !firstRun; }
   if (firstRun || !fs.existsSync(SETTINGS_FILE())) saveSettings();
 }
-function saveSettings() { try { fs.mkdirSync(path.dirname(SETTINGS_FILE()), { recursive: true }); fs.writeFileSync(SETTINGS_FILE(), JSON.stringify(settings, null, 1)); } catch (_) { /* */ } }
+/** Written to a temporary file and then swapped in, so a crash or power cut mid-save never leaves a half-written settings file. */
+function saveSettings() {
+  const file = SETTINGS_FILE(), tmp = file + '.tmp', text = JSON.stringify(settings, null, 1);
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(tmp, text);
+    // swap refused (a virus scanner holding the file): plain write; the complete .tmp stays until that worked, and loadSettings() falls back to it
+    try { fs.renameSync(tmp, file); } catch (_) { fs.writeFileSync(file, text); try { fs.unlinkSync(tmp); } catch (__) { /* */ } }
+  } catch (_) { /* */ }
+}
 
 // ------------------------------------------------------------------ Explorer integration (per-user, no admin rights)
 function reg(args) { return new Promise(res => execFile('reg', args, { windowsHide: true }, err => res(!err))); }
@@ -143,6 +156,9 @@ function createWindow() {
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true },
   });
   win.removeMenu();
+  // the window only ever shows the app's own page: no navigating away, no new windows (they would get window.vr)
+  win.webContents.on('will-navigate', e => e.preventDefault());
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   if (QUIET) { win.setIgnoreMouseEvents(true); win.showInactive(); }
   if (b.maximized) win.maximize();
@@ -212,7 +228,9 @@ function freeNameIn(folder, file) {
   while (fs.existsSync(out)) out = path.join(folder, `${name} (${i++})${ext}`);
   return out;
 }
-ipcMain.handle('adjust-output', (_e, suggested) => (!settings.outputFolder || !suggested ? suggested : freeNameIn(settings.outputFolder, suggested)));
+const isFolder = p => { try { return fs.statSync(p).isDirectory(); } catch (_) { return false; } };
+/** The usual save folder, if it is there right now (an external drive may be unplugged); otherwise the copy stays next to the original and the page says so. */
+ipcMain.handle('adjust-output', (_e, suggested) => (!settings.outputFolder || !suggested || !isFolder(settings.outputFolder) ? suggested : freeNameIn(settings.outputFolder, suggested)));
 /** Another drive: a "Repaired videos" folder on it, never the bare drive root. */
 ipcMain.handle('output-on-drive', (_e, root, suggested) => {
   const dir = path.join(root, 'Repaired videos');
