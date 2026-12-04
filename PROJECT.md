@@ -6,13 +6,13 @@ Read this before doing anything. Claude updates it at the end of every session.
 A Windows desktop app that repairs damaged or unfinished video files (MKV rebuild, lost-index MP4/MOV, salvage of other containers) without touching the original unless asked.
 
 ## Current state            (rewritten every session, 15 lines max)
-Works:   3.2.1 built and tested, NOT committed or released yet (2026-12-04): fixes from the technical audit (7 findings + small ones), see Log. 3.2.0 is the public release (https://github.com/alistotleLB/VideoRescue/releases/tag/v3.2.0): branded installer that updates itself, portable exe, README.
+Works:   3.2.1 RELEASED 2026-12-04 (https://github.com/alistotleLB/VideoRescue/releases/tag/v3.2.1, commit 9f222b3): fixes from the technical audit (7 findings + small ones), see Log. Branded installer that updates itself, portable exe, README.
          Checked on the 3.2.1 build, all quietly: engine 36/36, interface 25/25 on the built app, portable exe 9/9, install + self-update 14/14 (an installed 0.0.1 test copy updated itself to 3.2.1).
 Broken:  nothing known.
 Not done: code signing (Windows shows "Windows protected your PC"); the time-based "repair strip" redesign; older feature list (batch queue, full-file check, video-only MP4 rebuild, report export, Electron upgrade from 38).
-Next:    Ali decides: commit 3.2.1, then release it (the first real update from GitHub, 3.2.0 -> 3.2.1, is checklist C3 step 7). Start the next piece in a fresh session.
+Next:    Watch the first real update from GitHub (3.2.0 -> 3.2.1) on an installed 3.2.0 copy: checklist C3 step 7. Start the next piece in a fresh session.
 Not yet tried by Ali: everything in 3.1.1, 3.2.0 and 3.2.1, the installer, the portable exe, updating.
-Waiting on Ali: commit/release of 3.2.1; checklist C3; whether he wants the redesign.
+Waiting on Ali: checklist C3 (now including the 3.2.0 -> 3.2.1 update); whether he wants the redesign.
 
 ## Ali's goals              (his exact words, dated; never reworded)
 "Please go over this project, and asess it from the grounds up. 1- predict any potential problems 2- propose enhancements, features. 3- Propose debugs." - Ali, 2026-11-22
@@ -169,7 +169,8 @@ Storage: test files in %TEMP%\videorescue-tests and the session scratchpad.
 | N-007 | 2026-12-02 | "Package VideoRescue as a windows app, and add it to github." Answers to two questions: repository name "VideoRescue (Recommended)", visibility "Public (Recommended)". | done 2026-12-02: build, installer, self-update, portable, README, public repo, release v3.2.0 published on his "Publish now" — guessed: version stays 3.2.0; installer look without three mockups; made-up footage for screenshots |
 
 | N-008 | 2026-12-04 | "run the technical-audit skill on this project. Use Astra for second opinions." | done 2026-12-04: 7 findings + small ones, report in chat |
-| N-009 | 2026-12-04 | "Fix all" | done 2026-12-04 (3.2.1, not committed) — guessed: "all" = the 7 findings and the small cleanups list |
+| N-009 | 2026-12-04 | "Fix all" | done 2026-12-04 (3.2.1, commit 9f222b3) — guessed: "all" = the 7 findings and the small cleanups list |
+| N-010 | 2026-12-04 | "Commit the working tree changes with a sensible message." then "Yes, publish" | done 2026-12-04: pushed, release v3.2.1 published with the tested files |
 
 ### Approved and locked     (changing these needs Ali's yes)
 - (none)
@@ -186,13 +187,13 @@ Storage: test files in %TEMP%\videorescue-tests and the session scratchpad.
 - Long recordings broke a rebuild that every test passed / cause: `Math.max(...frames)` overflows past ~120,000 items and the test videos were 2 minutes long / rule: keep one long (45 min, tiny picture) fixture in the engine tests; never spread per-frame lists.
 
 ## Handoff                   (replaced each session)
-STATE     3.2.1 is built in release\ and fully tested but NOT committed or released. 3.2.0 is the public release. Nothing installed on this PC (the e2e test copy was removed).
+STATE     3.2.1 is released (tag v3.2.1 = commit 9f222b3, pushed); release\ holds the same files the tests ran on. Nothing installed on this PC (the e2e test copy was removed).
 CHANGED   Engine: mp4.js + mp4noref.js (no Math.max spread; index sanity; writer always closed; ffmpeg exit code), ffmpeg.js (writeFailed/writeError), repair.js (remux exit code + unfinished-copy check, missing output folder), io.js (StagedWriter errors and close), mkv.js (cut between blocks in place, time scale check, Undo when already original), h264.js (debug line out). App: main.js (save folder fallback, settings .tmp swap + fallback load, no navigation), updater.js (no fake download when electron-updater is missing), renderer/app.js (save-folder notice). scripts/build.cjs (portable version + blockmap checks). tests: run.js T1-T9, fixtures.js (45-min fixture), ui.js save-folder-missing. Version 3.2.1, CHANGELOG, docs/RELEASE-NOTES-3.2.1.md, ARCHITECTURE.md rules, DEVELOPING.md. Repo: docs/history/, README.txt x2 deleted, _backup untracked.
 TESTS     engine 36/36; UI 25/25 on the built app; portable 9/9; install + update 14/14 (0.0.1 -> 3.2.1). Nothing came to the front.
 OPEN      Not seen by a machine: a real GitHub update 3.2.0 -> 3.2.1 (C3 step 7), uninstaller pages, SmartScreen. The no-sample MP4 route with partly surviving tables (mp4noref.js:546) was fixed by inspection; no long fixture for it.
 TRIED     Checking the blockmap by BLAKE2b checksum: Node can't make the 18-byte digest; the build checks its total size instead.
 FINDINGS  Electron's utility process does not crash on unhandled rejections (plain Node does), so the disk-full crash only hit the CLI. A killed ffmpeg MKV shows "Duration: N/A"; a finished one shows its length.
-NEXT      Ali: commit 3.2.1? then release (npm run release -- --built). Then fresh session.
+NEXT      Ali runs C3 with a 3.2.0 install: it should offer 3.2.1, install it, then show What's new once. Then fresh session for the next piece.
 ## Log                       (append only, dated, real numbers; always last)
 - 2026-11-22 project file created. Found: Electron 38.8.6, app 3.1.0, bundled FFmpeg n7.1 (LGPL slim), Node 24.21 on PATH, WinGet ffmpeg on PATH. No git, no build scripts in folder. Full assessment written; 9 tests run (4 pass, 5 fail as listed).
 - 2026-11-22 3.1.1: fixed A1–A12 + small issues + interface problems (flat health map, check points by time with after-hole points, empty-state panel, Advanced fold, collapsible log, output name/folder, focus outlines, reduced motion, text contrast 4.0→5.0:1+, codec names). Also found and fixed: verify check points shifted by the file's start time. Tests 4/26 → 26/26. Backup at _backup/app-3.1.0-original.
@@ -203,3 +204,4 @@ NEXT      Ali: commit 3.2.1? then release (npm run release -- --built). Then fre
 - 2026-12-02 (night) 3.2.0 published on Ali's "Publish now" with `npm run release -- --built` (the tested files, commit 31ad1dd). Checked after publishing: 4 assets (installer 105,528,956 bytes, portable 97,363,294), releases/latest/download/latest.yml says 3.2.0 and its sha512 matches the local installer, both README download links answer with the right sizes.
 - 2026-12-04 Technical audit (N-008), Astra second opinions on engine and app (24 claims, checked one by one). Reproduced: 45-min 60 fps lost-index MP4 analysed as ready then failed ("Maximum call stack size exceeded" at mp4.js:527; limit 120k-150k frames in Node and Electron); disk-full crash of the CLI writer (app's engine process catches it). Engine 27/27, UI 24/24 before changes.
 - 2026-12-04 3.2.1 (N-009 "Fix all"): all 7 findings + small cleanups. Astra review of the diff: 7 points, 5 fixed (time scale upper bound, close() error on Windows, I/O error from a failing source, settings fallback, save folder = original's folder). New tests T1-T9 + UI save-folder-missing. Engine 36/36, UI 25/25 built, portable 9/9, install + update 14/14. Not committed.
+- 2026-12-04 3.2.1 committed (9f222b3), pushed, and published with `npm run release -- --built`. Checked after publishing: 4 assets (installer 105,529,536 bytes, portable 97,363,847, both equal to the local files), releases/latest/download/latest.yml says 3.2.1 and its sha512 matches the local installer, both README download links answer 200 with the right sizes.
