@@ -6,15 +6,15 @@ Read this before doing anything. Claude updates it at the end of every session.
 A Windows desktop app that repairs damaged or unfinished video files (MKV rebuild, lost-index MP4/MOV, salvage of other containers) without touching the original unless asked.
 
 ## Current state            (rewritten every session, 15 lines max)
-Works:   3.3.0 RELEASED 2026-12-07 (https://github.com/alistotleLB/VideoRescue/releases/tag/v3.3.0), commit dab207c: "Try without a sample clip" (picture only, speed chosen by the user).
-         NOT COMMITTED (2026-12-07): "Try without a sample clip" now also brings back the sound when the camera recorded uncompressed (PCM) sound, and measures the speed from it (no more guessed speed). Saved as MOV. The 3 PCM test recordings come back with the original sound byte for byte, every picture at its original time, 0 decode errors.
-         Checked on the rebuilt build, quietly: engine 51/51, interface 27/27.
+Works:   3.4.0 RELEASED 2026-12-07 (https://github.com/alistotleLB/VideoRescue/releases/tag/v3.4.0), commit be033d0. "Try without a sample clip" also brings back the sound when the camera recorded uncompressed (PCM) sound, and measures the speed from it; saved as MOV. Without such sound: picture only, speed chosen by the user (as in 3.3.0).
+         The 3 PCM test recordings come back with the original sound byte for byte, every picture at its original time, 0 decode errors.
+         Checked on the released build, quietly: engine 51/51, interface 27/27.
 Broken:  (found 2026-12-07, already in 3.3.0) without a sample clip, the 1080p50 test file's in-between (B) pictures decode without errors but look wrong (PSNR 23 dB): step 7 of h264.js picks "default" B weighting where the stream uses "implicit" (weighted_bipred_idc 2). The HEVC phone test file is not rebuilt without a sample clip at all ("No HEVC configuration decodes the keyframe"), same in 3.3.0.
          Limits: no sound without a sample clip for AAC (phones, drones) or 32-bit/float PCM, or when anything else (timecode, Sony metadata) sits between the pictures; tested only on generated footage.
 Not done: code signing; AAC sound without a sample clip; built-in camera profiles; dashcam hidden index (MIT code in PsyChonek/video-repair). Not checked: an installed older copy offering 3.3.0.
-Next:    Ali: yes/no to commit and release the PCM sound (would be 3.4.0). Then fix the B-weighting bug (h264.js step 7). Ali tries C4 with a real broken camera file.
-Not yet tried by Ali: everything in 3.1.1 to 3.3.0, the installer, the portable exe, updating.
-Waiting on Ali: checklists C3 and C4; the commit/release question.
+Next:    Fix the B-weighting bug (h264.js step 7) in a fresh session. Ali tries C4 with a real broken camera file.
+Not yet tried by Ali: everything in 3.1.1 to 3.4.0, the installer, the portable exe, updating.
+Waiting on Ali: checklists C3, C4 and C5.
 
 ## Ali's goals              (his exact words, dated; never reworded)
 "Please go over this project, and asess it from the grounds up. 1- predict any potential problems 2- propose enhancements, features. 3- Propose debugs." - Ali, 2026-11-22
@@ -74,7 +74,7 @@ Out: the old 3.1.0 installer (its script was never in this folder; replaced by t
 - (3.3.0) The no-index walk has three guards against sound bytes posing as frames: a size limit that follows the frames seen, the stream's own signature learnt from its first 300 frames (checked before the costly deep scan), and the overlap rule only after learning. Why: each guard alone failed on one test file (56 MB fake frame; 33 fake starts in 1080p50 PCM; 423 fake frames inside 4K intra pictures). Details in ARCHITECTURE.md.
 - (3.3.0, 2026-12-07) Speed of the walk: a block search filters byte positions with a header table before any real check; the next frame is first tried where a repeating sound gap (seen at least twice) puts it; the deep check is cached per position and reads in growing pieces. Why: profiling showed one function call per byte and the deep check re-reading frames and fake megabyte "frames". Rejected for now: several cores, rewriting in a faster language (not needed after these).
 - (3.3.0) Frame rate without sound: the user's choice, else a number in the file name ("25fps"), else 23.976. Changing it at repair time only rescales the clock (no new check). Why: picture-only frames are numbered 0, 1, 2…
-- (2026-12-07, not committed) Sound without a sample clip: only uncompressed PCM, found by reading the stretches between the pictures every plausible way and keeping the smoothest reading; refused (picture only) when no reading is clearly smooth or the stretches don't hold whole samples. Why: a wrong guess would put noise in the copy; silence is safer. The speed then comes from the sound; a speed in the file name only decides between sample rates that both fit (48 kHz at 25 = 96 kHz at 50), never overrides it. Output MOV (PCM, like the camera's own files).
+- (3.4.0, 2026-12-07) Sound without a sample clip: only uncompressed PCM, found by reading the stretches between the pictures every plausible way and keeping the smoothest reading; refused (picture only) when no reading is clearly smooth or the stretches don't hold whole samples. Why: a wrong guess would put noise in the copy; silence is safer. The speed then comes from the sound; a speed in the file name only decides between sample rates that both fit (48 kHz at 25 = 96 kHz at 50), never overrides it. Output MOV (PCM, like the camera's own files).
 - (3.3.0) New LICENSE: MIT, "Copyright (c) 2026 Ali Chehade Farhat", plus one line naming FFmpeg (LGPL) and Electron (MIT), whose licence texts ship in the build (checked in release/win-unpacked).
 
 ## Design direction
@@ -182,6 +182,13 @@ Storage: test files in %TEMP%\videorescue-tests and the session scratchpad.
   4. Play the repaired copy: the picture plays at normal speed, with no sound, and without glitches.
   5. Optional: choose a sample clip instead: the copy then has sound too.
   Result: pending.
+- C5 (2026-12-07): build 3.4.0. Use a COPY of a recording from a professional camera (Sony, Canon, Panasonic…) that won't open and asks for a sample clip.
+  1. Press "Try without a sample clip": the box turns green, "The picture and sound can be rebuilt", and says "Plays at … frames per second, measured from the sound".
+  2. The speed is your camera's frame rate (25, 50…); no "picture only" label and no Playback speed to set.
+  3. Press Repair video: the copy is a .mov.
+  4. Play it: sound and picture together, in step, at normal speed.
+  5. A phone or drone recording stays "picture only" (its sound is compressed): that is expected.
+  Result: pending.
 
 ## Ali's notes               (every request/feedback, word for word)
 | Id | Date | Ali's words | Status |
@@ -208,6 +215,7 @@ Storage: test files in %TEMP%\videorescue-tests and the session scratchpad.
 | N-015 | 2026-12-07 | "should we explore the multi threadded performance?" then "Yes, time it" | done 2026-12-07: timed a 4.2 GB file (see log); found the reference-frame bug |
 | N-016 | 2026-12-07 | "Yes, fix it" | done 2026-12-07 (in 3.3.0, not committed): reference count checked at up to 5 places in the sample |
 | N-017 | 2026-12-07 | "commit and release all the changes" | done 2026-12-07: commit dab207c, release v3.3.0 |
+| N-018 | 2026-12-07 | "Yes, release 3.4.0" (after the sound-without-a-sample-clip session) | done 2026-12-07: commit be033d0, release v3.4.0 |
 
 ### Approved and locked     (changing these needs Ali's yes)
 - (none)
@@ -226,13 +234,13 @@ Storage: test files in %TEMP%\videorescue-tests and the session scratchpad.
 - A before/after timing script ran `git stash` and set aside the day's uncommitted engine changes (restored at once with `git stash pop`, checked) / cause: a loop meant to time the old code used git to swap files / rule: never use git stash, checkout or reset in measuring scripts; compare against a copy of the old file in the scratchpad.
 
 ## Handoff                   (replaced each session)
-STATE     3.3.0 is the latest release (commit dab207c). On top, NOT COMMITTED: sound without a sample clip (uncompressed PCM). Version still 3.3.0; CHANGELOG not yet written (do it at release: "Sound without a sample clip: camera recordings with uncompressed sound get their sound back, at the right speed").
+STATE     3.4.0 released on GitHub 2026-12-07 (commit be033d0), the latest release; update feed checked (latest.yml version 3.4.0, sha512 matches the installer).
 CHANGED   engine/mp4noref.js: the walk records the stretches it skips (skips); detectPcm / pcmRoughness / placePcm; analyze uses them when no index survived (sample rate from a standard frame rate, file-name speed only breaks ties); write() writes PCM chunks as blocks. engine/repair.js: output .mov with PCM, nr.sound / nr.fpsFromSound, wording of the info line. renderer/app.js: green verdict "The picture and sound can be rebuilt", no "picture only" label when sound is back, "Try without" hint mentions the sound, "Saved as" follows the output. tests/run.js N7-N9, tests/ui.js try-without-sample-sound. docs/ARCHITECTURE.md.
 TESTS     engine 51/51, UI 27/27 on the rebuilt build, quiet.
 OPEN      B-weighting bug (see Broken): blockiness score in h264.js step 7 chose default (0) over implicit (2) on clean test-pattern content; a better test is how well each B picture fits between its neighbours, or reading weighted_bipred_idc from x264's SEI text when present. HEVC phone file fails without a sample clip (see Broken). AAC without an index: ffmpeg's AAC decoder consumes a raw frame at a time from a multi-frame packet (the sample-clip path already relies on this), so decoding each stretch whole could give its length; not tried.
 TRIED     Choosing the channel count by smoothness alone: a mono microphone on two channels reads smoothest as one channel (half the roughness); fixed by doubling while samples come in near-identical pairs.
 FINDINGS  On the 3 PCM files the skipped stretches add up exactly to the sound (3,840,000 / 5,760,000 / 2,304,000 bytes; 936 / 500 / 561 chunks, the same counts as the real index). Roughness: right layout 0.010-0.011, wrong byte order 2.46. Analysis time unchanged (1080p50: 4.4 s vs 4.3 s).
-NEXT      Ali's yes for 3.4.0; then the B-weighting fix in a fresh session.
+NEXT      Fresh session: the B-weighting fix (h264.js step 7); then AAC sound without a sample clip.
 ## Log                       (append only, dated, real numbers; always last)
 - 2026-11-22 project file created. Found: Electron 38.8.6, app 3.1.0, bundled FFmpeg n7.1 (LGPL slim), Node 24.21 on PATH, WinGet ffmpeg on PATH. No git, no build scripts in folder. Full assessment written; 9 tests run (4 pass, 5 fail as listed).
 - 2026-11-22 3.1.1: fixed A1–A12 + small issues + interface problems (flat health map, check points by time with after-hole points, empty-state panel, Advanced fold, collapsible log, output name/folder, focus outlines, reduced motion, text contrast 4.0→5.0:1+, codec names). Also found and fixed: verify check points shifted by the file's start time. Tests 4/26 → 26/26. Backup at _backup/app-3.1.0-original.
@@ -250,3 +258,4 @@ NEXT      Ali's yes for 3.4.0; then the B-weighting fix in a fresh session.
 - 2026-12-07 N-016. Fixed the reference count without a sample clip: after the first-GOP trial, up to 4 more GOPs spread through the 600-frame sample (or the whole sample when keyframes are rare) are decoded side by side; the smallest count clean in all wins. New fixture h264-pcm-720p50-grain (12 s, reproduces it: 3 refs chosen, 0/5 verify) and test N6 (FAIL 14 error lines before, PASS after). 4.2 GB file: 2 refs chosen, verify 5/5, full decode of 16,500 frames 0 errors, 18.1 s total. Engine 46/46, UI 26/26 on the rebuilt 3.3.0, quiet. Not committed.
 - 2026-12-07 N-017. Released 3.3.0: CHANGELOG dated 2026-12-07, docs/RELEASE-NOTES-3.3.0.md; rebuilt and re-ran npm test on the shipped build (engine 46/46, UI 26/26, quiet, no Electron left); package checked (no tests folder, no media, no personal email); commit dab207c pushed; npm run release -- --built. On GitHub: Setup 105.5 MB, blockmap, Portable 97.4 MB, latest.yml (version 3.3.0, sha512 matches the local installer); README download links resolve. Not checked: an installed older copy offering the update. No claude.ai page for this app.
 - 2026-12-07 Sound without a sample clip (session started from the 3.3.0 session). The walk now keeps the stretches it skips; uncompressed sound in them is recognised by smoothness (16/24-bit, byte order, 1-8 channels), placed on a sample clock and used to measure the speed. 3 PCM camera test files: sound byte-identical to the original, every picture at its original time, both streams start at 0, 0 decode errors, speed 50/25/50 measured. HEVC+AAC phone file: AAC refused as sound (stays as before). Found two older problems while comparing pictures with the original (B weighting on 1080p50: PSNR 23 dB; HEVC phone file not rebuildable without a sample clip), both also in 3.3.0, not fixed. Engine 51/51, UI 27/27 on the rebuilt build, quiet. Not committed.
+- 2026-12-07 N-018. Released 3.4.0: version bump, CHANGELOG 3.4.0, docs/RELEASE-NOTES-3.4.0.md, README wording (four places said "without sound"). Rebuilt and ran npm test on the shipped build (engine 51/51, UI 27/27, quiet, no Electron left); package checked (no tests folder, no media, no personal email); commit be033d0 pushed; npm run release -- --built. On GitHub: Setup 105,538,508 bytes, blockmap, Portable 97,373,630, latest.yml (version 3.4.0, sha512 matches the local installer); README download links resolve to the new files. Not checked: an installed older copy offering 3.4.0. No claude.ai page for this app.
