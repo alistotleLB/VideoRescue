@@ -144,19 +144,24 @@ async function analyze(file, { emit = () => {}, signal, referenceFile, hints, sc
           } catch (e) { if (signal && signal.aborted) throw e; why = e; log(`Rebuild without a reference stopped: ${e.message}`); }
           if (a) {
             report.plan = 'mp4-noref'; report.timescale = 1e6;
-            report.output = defaultOutput(file, '.mp4');
+            // PCM sound (camera recordings) goes in MOV, like the camera's own files
+            report.output = defaultOutput(file, a.audio && a.audio.codec === 'pcm' ? '.mov' : '.mp4');
             report.drives = driveInfo(file, report.output, scan.size);
             const r = a.rec;
             report.tracks = [{ number: 1, kind: 'video', codec: a.codec === 'h264' ? 'H.264' : 'HEVC', width: r.width, height: r.height, fps: +a.fps.fps.toFixed(3),
               confidence: r.confidence || 'good', notes: [`${a.frames.toLocaleString()} frames · ${a.keys} keyframes`], params: r.params,
               recovery: { method: r.method, confidence: r.confidence, checks: r.checks || [] } }];
-            if (a.audio) report.tracks.push({ number: 2, kind: 'audio', codec: a.audio.codec.toUpperCase().replace('EAC3', 'E-AC-3').replace('AC3', 'AC-3'), sampleRate: a.audio.sampleRate, channels: a.audio.channels, confidence: 'high', notes: ['copied untouched'] });
+            if (a.audio) report.tracks.push({ number: 2, kind: 'audio', codec: a.audio.codec === 'pcm' ? `PCM ${a.audio.bits}-bit` : a.audio.codec.toUpperCase().replace('EAC3', 'E-AC-3').replace('AC3', 'AC-3'),
+              sampleRate: a.audio.sampleRate, channels: a.audio.channels, confidence: a.audio.layoutGuessed ? 'low' : 'high', notes: ['copied untouched'] });
             report.lostStartMs = 0; report.recoveredMs = a.durationMs; report.endMs = a.durationMs;
             report.nr = { frames: a.frames, dropped: a.timing.dropped, stretches: a.timing.segments, audioSeconds: a.audioSeconds, fps: a.fps,
-              pictureOnly: !a.audio, fpsGuessed: !!a.fps.assumed && !a.fps.chosen, fromStructure: !a.aTrack };
+              pictureOnly: !a.audio, fpsGuessed: !!a.fps.assumed && !a.fps.chosen, fromStructure: !a.aTrack, fpsFromSound: !!a.fps.fromSound,
+              sound: a.audio && !a.aTrack ? { codec: a.audio.codec, bits: a.audio.bits, channels: a.audio.channels, sampleRate: a.audio.sampleRate, guessed: !!a.audio.layoutGuessed } : null };
             if (!a.aTrack) {
               report.noSample = true;
-              report.issues.push({ level: 'info', text: 'Rebuilt without a sample clip: the picture only. The sound could not be separated from the picture without the index.' });
+              report.issues.push({ level: 'info', text: a.audio
+                ? `Rebuilt without a sample clip: picture and sound (PCM ${a.audio.bits}-bit, ${a.audio.channels} channel(s), ${a.audio.sampleRate} Hz). The speed was measured against the sound: ${a.fps.fps.toFixed(3)} frames per second.`
+                : 'Rebuilt without a sample clip: the picture only. The sound could not be separated from the picture without the index.' });
               if (a.fps.assumed) report.issues.push({ level: 'info', text: `Playback speed guessed: ${a.fps.fps.toFixed(3)} frames per second.` });
             }
             log(`Ready: ${a.frames.toLocaleString()} frames (${fmtTime(a.durationMs)})${a.audio ? `, ${a.audio.codec.toUpperCase()} audio` : ''}.`);

@@ -336,7 +336,8 @@ async function mapVideoOnly(file, mdat, vc, inGap, { onProgress, signal, quick }
   };
 
   const walk = async (sig, maxAus) => {
-    const video = []; let pos = mdat.start, lossNext = false, lastT = Date.now();
+    // skips: every stretch the walk steps over (normally one chunk of sound each), in file order
+    const video = [], skips = []; let pos = mdat.start, lossNext = false, lastT = Date.now();
     let biggest = 0, widestGap = 0; const recentGaps = [];
     const maxNal = () => Math.max(4 << 20, 3 * biggest);
     // NAL headers that may start a frame, as a table (one entry per header byte, or byte pair for HEVC)
@@ -420,19 +421,22 @@ async function mapVideoOnly(file, mdat, vc, inGap, { onProgress, signal, quick }
       let q = sig && recentGaps.length >= 3 ? guessStart(pos) : -1;
       if (q < 0) {
         q = nextStart(pos + 1, 64 << 20);
-        if (q < 0) break;
+        if (q < 0) { if (pos < mdat.end) skips.push({ start: pos, end: mdat.end, before: video.length, tail: true, loss: inGap(pos, mdat.end) }); break; }
         if (sig) q = pickStart(pos, q);        // only once the signature is known: before that it can prefer a fake start inside a picture
       }
+      const skip = { start: pos, end: q, before: video.length, loss: inGap(pos, q) };
       if (video.length) {
         // the stretch skipped is normally one chunk of sound (cameras write up to about a second of it at
         // once); only a zero-filled hole or a stretch far longer than the usual chunk means lost pictures
         const g = q - pos;
         const usual = recentGaps.length ? recentGaps.slice().sort((x, y) => x - y)[recentGaps.length >> 1] : 0;
-        if (inGap(pos, q) || g > (recentGaps.length >= 3 ? Math.max(65536, 4 * usual) : 8 << 20)) lossNext = true;
+        if (inGap(pos, q) || g > (recentGaps.length >= 3 ? Math.max(65536, 4 * usual) : 8 << 20)) { lossNext = true; skip.long = true; }
         else { recentGaps.push(g); if (recentGaps.length > 32) recentGaps.shift(); if (g > widestGap) widestGap = g; }
       }
+      skips.push(skip);
       pos = q;
     }
+    video.skips = skips;
     return video;
   };
 
@@ -440,8 +444,121 @@ async function mapVideoOnly(file, mdat, vc, inGap, { onProgress, signal, quick }
     const first = await walk(null, 300);
     if (quick) return { chunks: [], video: first };
     const sig = first.length >= 10 ? signature(first) : null;
-    return { chunks: [], video: sig ? await walk(sig, Infinity) : await walk(null, Infinity), signature: sig };
+    const video = sig ? await walk(sig, Infinity) : await walk(null, Infinity);
+    return { chunks: [], video, skips: video.skips, signature: sig };
   } finally { hr.close(); }
+}
+
+// ------------------------------------------------------------------ 2b. uncompressed sound without an index
+// The walk without tables steps over everything that is not video. In a camera file that is the sound,
+// one chunk per stretch. Uncompressed (PCM) sound has no headers, so its layout is found by reading
+// the stretches every plausible way and keeping the reading that sounds like a signal: real sound
+// changes little from one sample to the next, a wrong reading looks like noise.
+const PCM_SHAPES = [];
+for (const bytes of [2, 3]) for (const bigEndian of [false, true]) for (const channels of [1, 2, 4, 6, 8]) PCM_SHAPES.push({ bytes, bigEndian, channels });
+const PCM_RATES = [48000, 44100, 32000, 96000];   // the order is the preference when two rates both give a standard frame rate
+
+function pcmValue(b, i, bytes, be) {
+  if (bytes === 2) return be ? b.readInt16BE(i) : b.readInt16LE(i);
+  return be ? b.readIntBE(i, 3) : b.readIntLE(i, 3);
+}
+/**
+ * Roughness of the bufs read as one PCM shape: squared step between neighbouring samples of a channel
+ * over the channel's spread (about 0.003 for a 440 Hz tone, 0.05-0.5 for speech or music, 2 for noise).
+ * Also says whether neighbouring sample frames come in near-identical pairs (a mono microphone
+ * written to two channels reads that way at half the channel count).
+ */
+function pcmRoughness(bufs, { bytes, bigEndian, channels }) {
+  const fb = bytes * channels;
+  let num = 0, den = 0, within = 0, between = 0;
+  for (const b of bufs) {
+    const n = Math.floor(b.length / fb); if (n < 4) continue;
+    for (let c = 0; c < channels; c++) {
+      let sum = 0; for (let t = 0; t < n; t++) sum += pcmValue(b, t * fb + c * bytes, bytes, bigEndian);
+      const mean = sum / n;
+      let prev = pcmValue(b, c * bytes, bytes, bigEndian);
+      den += (prev - mean) ** 2;
+      for (let t = 1; t < n; t++) {
+        const v = pcmValue(b, t * fb + c * bytes, bytes, bigEndian), d = v - prev;
+        num += d * d; den += (v - mean) ** 2;
+        if (t & 1) within += Math.abs(d); else between += Math.abs(d);
+        prev = v;
+      }
+    }
+  }
+  return { rough: den > 0 ? num / den : NaN, silent: den === 0, paired: between > 0 && within < 0.5 * between };
+}
+
+/**
+ * Find the PCM layout of the skipped stretches. Returns null when they don't read as PCM (compressed
+ * sound, metadata, or something else in between the pictures): the rebuild then stays picture only.
+ */
+function detectPcm(file, skips, log) {
+  const clean = skips.filter(s => !s.loss && !s.long && s.end > s.start);
+  if (clean.length < 10) return null;
+  // a sample of the stretches, spread through the recording (at most 64 KB from each of 64)
+  const pick = [], step = Math.max(1, Math.floor(clean.length / 64));
+  for (let i = 0; i < clean.length && pick.length < 64; i += step) pick.push(clean[i]);
+  const bufs = [];
+  const fd = fs.openSync(file, 'r');
+  try { for (const s of pick) { const n = Math.min(s.end - s.start, 64 << 10); const b = Buffer.allocUnsafe(n); fs.readSync(fd, b, 0, n, s.start); bufs.push(b); } }
+  finally { fs.closeSync(fd); }
+  // every whole stretch must hold whole sample frames (the last one may be cut short)
+  const body = clean.filter(s => !s.tail);
+  const shapes = PCM_SHAPES.filter(sh => body.every(s => (s.end - s.start) % (sh.bytes * sh.channels) === 0));
+  if (!shapes.length) { log('Sound: the stretches between the pictures don\'t hold whole PCM samples — left out.'); return null; }
+  const scored = shapes.map(sh => ({ ...sh, ...pcmRoughness(bufs, sh) }));
+  if (scored.every(s => s.silent)) {
+    // nothing to listen to: the most common camera layout that fits
+    const sh = scored.find(s => s.bytes === 2 && s.channels === 2 && !s.bigEndian) || scored.find(s => !s.bigEndian) || scored[0];
+    log(`Sound: silent PCM; layout assumed (${sh.channels} channel(s), ${sh.bytes * 8}-bit).`);
+    return { ...sh, guessed: true };
+  }
+  // per sample size and byte order: the channel count with the smoothest reading, doubled while the
+  // channels come in identical pairs (a mono microphone written to both channels)
+  const per = [];
+  for (const bytes of [2, 3]) for (const bigEndian of [false, true]) {
+    const set = scored.filter(s => s.bytes === bytes && s.bigEndian === bigEndian && !s.silent && s.rough >= 0);
+    if (!set.length) continue;
+    let best = set.reduce((a, b) => (b.rough < a.rough ? b : a));
+    for (let twice; best.paired && (twice = set.find(s => s.channels === best.channels * 2));) best = twice;
+    per.push(best);
+  }
+  per.sort((a, b) => a.rough - b.rough);
+  const best = per[0], next = per[1];
+  const fmt = s => `${s.bytes * 8}-bit ${s.bigEndian ? 'big' : 'little'}-endian, ${s.channels} ch: ${s.rough.toFixed(3)}`;
+  log(`Sound layout trials (roughness, lower is smoother): ${per.map(fmt).join('; ')}.`);
+  // a real signal is far smoother than noise (2) and clearly smoother than the next best reading
+  if (!best || !(best.rough < 1) || (next && !(best.rough < 0.5 * next.rough))) { log('Sound: the stretches between the pictures don\'t read as uncompressed sound — left out.'); return null; }
+  return { bytes: best.bytes, bigEndian: best.bigEndian, channels: best.channels, rough: best.rough };
+}
+
+/**
+ * Turn the skipped stretches into PCM chunks with their sample positions, and give every video frame
+ * the sound clock (anchor, in samples) of the sound written just before it, as the index would have.
+ * A stretch that holds a hole or lost pictures has an unknown number of samples: the clock steps over
+ * it by its share of the stream's bytes, and its bytes are left out.
+ */
+function placePcm(video, skips, shape) {
+  const fb = shape.bytes * shape.channels;
+  let cleanBytes = 0, cleanSamples = 0;
+  for (const s of skips) if (!s.loss && !s.long) cleanSamples += Math.floor((s.end - s.start) / fb);
+  for (let i = 0; i < video.length; i++) if (!video[i].loss) cleanBytes += video[i].size;
+  cleanBytes += cleanSamples * fb;
+  const bytesPerSample = cleanSamples ? cleanBytes / cleanSamples : Infinity;
+  const chunks = []; let s = 0, si = 0;
+  for (let i = 0; i <= video.length; i++) {
+    while (si < skips.length && skips[si].before === i) {
+      const k = skips[si++], len = k.end - k.start;
+      if (k.loss || k.long) { s += Math.round(len / bytesPerSample); continue; }
+      const n = Math.floor(len / fb);
+      if (n) chunks.push({ pos: k.start, size: n * fb, first: s, n });
+      s += n;
+      if (i < video.length) video[i].regionFirst = true;
+    }
+    if (i < video.length) { video[i].anchor = s; if (i === 0) video[i].regionFirst = true; }
+  }
+  return { chunks, samples: s };
 }
 
 // ------------------------------------------------------------------ 3. audio format
@@ -621,7 +738,7 @@ async function analyze(file, { gaps = [], hintW, hintH, log = () => {}, onProgre
   } else if (requireTables) {
     const e = new Error('No part of the index survived'); e.stage = 'tables'; throw e;
   } else {
-    log('No usable index tables survived — walking the media data by its structure (audio cannot be separated reliably and is left out).');
+    log('No usable index tables survived — walking the media data by its structure (the stretches between the pictures are checked for uncompressed sound afterwards).');
     walk = await mapVideoOnly(file, mdat, gvc, inGap, { onProgress: progress(0, 0.45), signal });
   }
   log(`Video frames found: ${walk.video.length.toLocaleString()}.`);
@@ -686,6 +803,34 @@ async function analyze(file, { gaps = [], hintW, hintH, log = () => {}, onProgre
         log(`Audio sample rate: ${best.sr} Hz; video frame rate ${fpsInfo.fps.toFixed(3)} fps (measured against the audio clock: ${best.raw.toFixed(4)}).`);
       } else audio = null;
     } else log('Audio format could not be identified — the audio is left out.');
+  } else if (walk.skips && walk.skips.length) {
+    // no index at all: the stretches between the pictures may be uncompressed sound
+    const shape = detectPcm(file, walk.skips, log);
+    if (shape) {
+      const placed = placePcm(walk.video, walk.skips, shape);
+      // the sample rate is the one that makes the picture run at a standard speed (the user's choice
+      // or a speed in the file name decides between rates that both do, e.g. 48 kHz at 25 and 96 kHz at 50)
+      const tries = [];
+      for (const sr of PCM_RATES) {
+        const est = estimateFps(walk.video, 1 / sr);
+        if (!est) continue;
+        const sn = snapFps(est.fps);
+        tries.push({ sr, raw: est.fps, ...sn });
+        log(`  at ${sr} Hz the video would run at ${est.fps.toFixed(3)} fps${sn.e < 0.003 ? ` (≈ ${sn.fps.toFixed(3)})` : ''}`);
+      }
+      const std = tries.filter(t => t.e < 0.003);
+      const best = (fpsHint && std.find(t => Math.abs(t.fps - fpsHint) / fpsHint < 0.01)) || std[0];
+      if (best) {
+        secsPerSample = 1 / best.sr;
+        audio = { codec: 'pcm', codecId: shape.bigEndian ? 'A_PCM/INT/BIG' : 'A_PCM/INT/LIT', sampleRate: best.sr, channels: shape.channels, bits: shape.bytes * 8,
+          bigEndian: shape.bigEndian, spf: 1, layoutGuessed: !!shape.guessed, chunks: placed.chunks, samples: placed.samples };
+        fpsInfo = { fps: best.fps, measured: best.raw, snapped: true, fromSound: true };
+        log(`Sound: PCM ${audio.bits}-bit ${shape.bigEndian ? 'big' : 'little'}-endian, ${audio.channels} channel(s), ${best.sr} Hz, ${placed.chunks.length.toLocaleString()} chunks; video frame rate ${best.fps.toFixed(3)} fps (measured against the sound: ${best.raw.toFixed(4)}).`);
+      } else {
+        for (const v of walk.video) { v.anchor = null; v.regionFirst = false; }
+        log('Sound: no sample rate gives a standard frame rate — the sound is left out.');
+      }
+    }
   }
   if (!fpsInfo) {
     const fps = fpsHint || 24000 / 1001;
@@ -698,7 +843,8 @@ async function analyze(file, { gaps = [], hintW, hintH, log = () => {}, onProgre
   // a loop, not Math.max(...list): spreading a long recording's frames (≈130,000+) overflows the stack
   let lastPts = 0; for (const a of kept) if (a.pts > lastPts) lastPts = a.pts;
   const durationMs = (lastPts + 1) / fpsInfo.fps * 1000;
-  const audioSamples = aTrack ? walk.chunks.reduce((a, c) => a + (c && !inGap(c.pos, c.pos + c.size) ? c.n : 0), 0) : 0;
+  const audioSamples = aTrack ? walk.chunks.reduce((a, c) => a + (c && !inGap(c.pos, c.pos + c.size) ? c.n : 0), 0)
+    : audio ? audio.chunks.reduce((a, c) => a + c.n, 0) : 0;
   return {
     file, size, mdat, codec, rec, vc: null, fps: fpsInfo, audio, aTrack: aTrack ? { sizes: aTrack.sizes, offsets: null } : null,
     walk, timing, frames: kept.length, keys: kept.filter(a => a.key).length, durationMs, gaps,
@@ -718,7 +864,8 @@ async function write(a, outPath, { onProgress, signal, maxBytes = Infinity, maxS
   const tracks = [{ number: 1, type: 1, codecId: a.codec === 'h264' ? 'V_MPEG4/ISO/AVC' : 'V_MPEGH/ISO/HEVC', codecPrivate: a.rec.codecPrivate,
     width: a.rec.width, height: a.rec.height, defaultDurationNs: frameNs, lang: 'und' }];
   const au = a.audio;
-  if (au) tracks.push({ number: 2, type: 2, lang: 'und', sampleRate: au.sampleRate, channels: au.channels, codecId: au.codecId, codecPrivate: au.asc, defaultDurationNs: 1e9 * au.spf / au.sampleRate });
+  if (au && au.codec === 'pcm') tracks.push({ number: 2, type: 2, lang: 'und', sampleRate: au.sampleRate, channels: au.channels, codecId: au.codecId, bitDepth: au.bits });
+  else if (au) tracks.push({ number: 2, type: 2, lang: 'und', sampleRate: au.sampleRate, channels: au.channels, codecId: au.codecId, codecPrivate: au.asc, defaultDurationNs: 1e9 * au.spf / au.sampleRate });
   const limitPos = a.mdat.start + maxBytes;
   const maxNs = maxSeconds * 1e9;
   const ev = [];
@@ -728,7 +875,13 @@ async function write(a, outPath, { onProgress, signal, maxBytes = Infinity, maxS
     if (ts > maxNs && v.key) break;           // cut at a keyframe so every kept frame still has its references
     ev.push({ pos: v.pos, size: v.size, track: 1, ts, key: v.key, eos: v.eos });
   }
-  if (au) {
+  if (au && au.codec === 'pcm') {
+    // found without an index: each chunk of sound is one block, placed by its first sample
+    for (const c of au.chunks) {
+      const ts = c.first * 1e9 / au.sampleRate;
+      if (c.pos + c.size <= limitPos && ts <= maxNs && !inGap(c.pos, c.pos + c.size)) ev.push({ pos: c.pos, size: c.size, track: 2, ts, key: true });
+    }
+  } else if (au) {
     const spfNs = 1e9 * au.spf / au.sampleRate;
     const prime = au.codec === 'aac' ? 1 : 0;   // AAC encoders put one frame of start-up delay first (the lost edit list used to hide it)
     for (const c of a.walk.chunks) {
@@ -835,4 +988,4 @@ function setFrameRate(a, fps) {
   return a;
 }
 
-module.exports = { mapVideoOnly, setFrameRate, makePipeWriter, mapWithAudio, makeGapTest, analyze, write, salvageTables, findTables, partialStsc, tileRegion, genericVc, snapFps };
+module.exports = { detectPcm, placePcm, pcmRoughness, mapVideoOnly, setFrameRate, makePipeWriter, mapWithAudio, makeGapTest, analyze, write, salvageTables, findTables, partialStsc, tileRegion, genericVc, snapFps };

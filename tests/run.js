@@ -380,6 +380,69 @@ test('N6: the reference count found without a sample clip holds for the whole re
   assert(!errs.length, `${errs.length} decode error lines, first: ${errs[0]}`);
 });
 
+// ---------------------------------------------------------------- N7-N9: sound without a sample clip (uncompressed PCM)
+test('N7: the layout of uncompressed sound is found from the sound itself (sample size, byte order, channels)', async () => {
+  const nr = require(path.join(APP, 'engine', 'mp4noref'));
+  const d = path.join(fx.DIR, 'run', 'pcm-' + Date.now()); fs.mkdirSync(d, { recursive: true });
+  // 20 stretches of sound with "pictures" (random bytes) between them; 5760 bytes hold whole frames of every layout tried
+  const make = (name, sampleAt) => {
+    const f = path.join(d, name + '.bin'), parts = [], skips = []; let pos = 0, t = 0;
+    for (let k = 0; k < 20; k++) {
+      const pic = require('crypto').randomBytes(3000 + k * 17); parts.push(pic); pos += pic.length;
+      const s = Buffer.alloc(5760); for (let i = 0; i < 5760;) i = sampleAt(s, i, t++);
+      parts.push(s); skips.push({ start: pos, end: pos + 5760, before: k + 1 }); pos += 5760;
+    }
+    fs.writeFileSync(f, Buffer.concat(parts));
+    return nr.detectPcm(f, skips, () => {});
+  };
+  const tone = (t, hz, rate = 48000) => 0.3 * Math.sin(2 * Math.PI * hz * t / rate) + 0.1 * Math.sin(2 * Math.PI * 97 * t / rate) + 0.002 * (Math.random() - 0.5);
+  const w16 = (le, b, i, v) => { const x = Math.round(v * 32767); if (le) b.writeInt16LE(x, i); else b.writeInt16BE(x, i); return i + 2; };
+  const w24 = (le, b, i, v) => { const x = Math.round(v * 8388607); if (le) b.writeIntLE(x, i, 3); else b.writeIntBE(x, i, 3); return i + 3; };
+  const cases = [
+    ['16-bit stereo, little-endian', (b, i, t) => w16(true, b, w16(true, b, i, tone(t, 440)), tone(t, 650)), { bytes: 2, bigEndian: false, channels: 2 }],
+    ['24-bit 4 channels, big-endian', (b, i, t) => [440, 523, 659, 784].reduce((j, hz) => w24(false, b, j, tone(t, hz)), i), { bytes: 3, bigEndian: true, channels: 4 }],
+    ['one microphone on both channels', (b, i, t) => { const v = tone(t, 440); return w16(true, b, w16(true, b, i, v), v); }, { bytes: 2, bigEndian: false, channels: 2 }],
+    ['16-bit mono, big-endian', (b, i, t) => w16(false, b, i, tone(t, 300)), { bytes: 2, bigEndian: true, channels: 1 }],
+    ['24-bit stereo, little-endian', (b, i, t) => w24(true, b, w24(true, b, i, tone(t, 440)), tone(t, 880)), { bytes: 3, bigEndian: false, channels: 2 }],
+  ];
+  for (const [name, fn, want] of cases) {
+    const got = make(name.replace(/\W+/g, '-'), fn);
+    assert(got && got.bytes === want.bytes && got.bigEndian === want.bigEndian && got.channels === want.channels, `${name}: found ${JSON.stringify(got)}`);
+  }
+  // compressed sound (here: random bytes) is not taken for PCM; silence is, with the usual layout assumed
+  assert(make('noise', (b, i) => { require('crypto').randomFillSync(b, i, 2); return i + 2; }) === null, 'random bytes were read as sound');
+  const silent = make('silence', (b, i) => i + 2);
+  assert(silent && silent.guessed && silent.bytes === 2 && silent.channels === 2, 'silence: ' + JSON.stringify(silent));
+});
+for (const [name, fps, bits] of [['h264-pcm-1080p50', 50, 16], ['h264-pcm24-25p', 25, 24], ['h264-pcm-720p50-grain', 50, 16]]) {
+  test(`N8: without a sample clip a camera recording gets its sound back, in sync and at the measured speed (${name})`, async () => {
+    const { full, cut } = fx.freshCameraCut(name);
+    const rep = await R.analyze(cut, { noSample: true });
+    assert(rep.plan === 'mp4-noref' && !rep.nr.pictureOnly && rep.nr.fpsFromSound && !rep.nr.fpsGuessed && rep.nr.fps.fps === fps, `plan ${rep.plan}, pictureOnly ${rep.nr && rep.nr.pictureOnly}, fps ${rep.nr && rep.nr.fps.fps}`);
+    assert(rep.nr.sound && rep.nr.sound.bits === bits && rep.nr.sound.channels === 2 && rep.nr.sound.sampleRate === 48000 && /\.mov$/.test(rep.output), `sound ${JSON.stringify(rep.nr.sound)}, output ${rep.output}`);
+    const res = await R.repair(rep, {});
+    const run = args => require('child_process').execFileSync('ffmpeg', ['-hide_banner', '-v', 'error', ...args], { encoding: 'utf8', maxBuffer: 1 << 28 });
+    const md5 = f => run(['-i', f, '-map', '0:a', '-f', 'md5', '-']).trim();
+    assert(md5(full) === md5(res.output), 'the sound is not the original sound, byte for byte');
+    // sync: every picture at exactly its original time, and both streams start where the original's do
+    const pk = (f, sel) => require('child_process').execFileSync('ffprobe', ['-v', 'error', '-select_streams', sel, '-show_entries', 'packet=pts_time,size', '-of', 'csv=p=0', f], { encoding: 'utf8', maxBuffer: 1 << 28 })
+      .trim().split(/\r?\n/).map(l => l.split(',')).map(([t, s]) => `${(+t).toFixed(4)}/${s}`).sort();
+    const a = pk(full, 'v'), b = pk(res.output, 'v');
+    const same = a.filter((x, i) => x === b[i]).length;
+    assert(a.length === b.length && same === a.length, `${same} of ${a.length} pictures at their original time (repaired has ${b.length})`);
+    const start = (f, sel) => +require('child_process').execFileSync('ffprobe', ['-v', 'error', '-select_streams', sel, '-show_entries', 'stream=start_time', '-of', 'csv=p=0', f], { encoding: 'utf8' }).trim();
+    assert(start(res.output, 'a') === start(full, 'a') && start(res.output, 'v') === start(full, 'v'), 'the sound or the picture starts at another time than in the original');
+    const errs = run(['-i', res.output, '-f', 'null', '-']).trim();
+    assert(!errs, 'decode errors: ' + errs.split('\n')[0]);
+  });
+}
+test('N9: a speed written in the file name does not override the speed measured from the sound', async () => {
+  const { cut } = fx.freshCameraCut('h264-pcm-1080p50');
+  const named = path.join(path.dirname(cut), 'Interview 30fps.mov'); fs.renameSync(cut, named);
+  const rep = await R.analyze(named, { noSample: true });
+  assert(rep.plan === 'mp4-noref' && !rep.nr.pictureOnly && rep.nr.fps.fps === 50, `fps ${rep.nr && rep.nr.fps.fps}, pictureOnly ${rep.nr && rep.nr.pictureOnly}`);
+});
+
 // ---------------------------------------------------------------- runner
 (async () => {
   const filter = process.argv[2];

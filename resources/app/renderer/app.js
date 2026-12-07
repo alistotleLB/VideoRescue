@@ -231,6 +231,7 @@ function trackWords(r) {
   }
   return out.map(esc);            // codec and language names come from the file itself
 }
+const outExt = r => ((r.output || '').match(/\.([a-z0-9]{2,4})$/i) || ['', 'MP4'])[1].toUpperCase();
 const isHealthy = r => !!r && r.canRepair && r.plan !== 'remux' && r.plan !== 'mp4-noref' && r.plan !== 'mp4-orphan' && r.plan !== 'needs-reference' && r.headerStatus === 'intact' && !r.gaps.length;
 const needsSample = r => !!r && r.plan === 'needs-reference';
 
@@ -273,7 +274,7 @@ function renderSummary(r, stage) {
       'The camera, drone or phone stopped before writing the file’s index, so nothing can open it. The picture and sound are still inside.');
     fact(`<b>${esc(r.sizeText)}</b> of recorded data is still in the file`);
     fact('Choose a <b>short healthy clip</b> recorded on the same device with the same settings (resolution, frame rate, format) as a sample clip', 'w');
-    if (r.canTryWithoutSample) fact('No sample clip? VideoRescue can try to rebuild <b>the picture only</b>, without the sound', 'w');
+    if (r.canTryWithoutSample) fact('No sample clip? VideoRescue can try without one: it rebuilds <b>the picture</b>, and the sound too if the camera recorded it uncompressed (most professional cameras do)', 'w');
     if (r.triedWithoutSample) fact('Rebuilding without a sample clip didn’t work for this recording', 'b');
     $('sumActions').innerHTML = '<button class="btn primary" id="sumRef">Choose a sample clip…</button>' +
       (r.canTryWithoutSample ? '<button class="btn ghost" id="sumTry">Try without a sample clip</button>' : '');
@@ -293,6 +294,19 @@ function renderSummary(r, stage) {
     fact('Saved as <b>MOV</b>, ready for DaVinci Resolve');
     if (r.tracks.some(t => /AAC/.test(t.codec || '') || (t.notes || []).some(n => /PCM/.test(n)))) fact('AAC sound is saved as 24-bit PCM (no quality loss)');
     fact(`Repair takes <b>${timeWords(copyS)}</b>`);
+  } else if (r.plan === 'mp4-noref' && r.noSample && !r.nr.pictureOnly) {
+    // no sample clip, but the camera's uncompressed sound was found between the pictures: it also gives the speed
+    set('good', '✓', 'The picture and sound can be rebuilt',
+      'No sample clip was needed: VideoRescue found the picture and the camera’s uncompressed sound in the recorded data, and measured the playback speed from the sound.');
+    fact(`About <b>${approxDuration(r.recoveredMs)}</b> of video, ${r.nr.frames.toLocaleString()} frames`);
+    if (trackWords(r).length) fact(`Keeps ${trackWords(r).join(', ')}`);
+    fact(`Plays at <b>${+r.nr.fps.fps.toFixed(3)} frames per second</b>, measured from the sound`);
+    if (r.nr.sound && r.nr.sound.guessed) fact('The sound is silent, so the playback speed may be off: check the repaired copy', 'w');
+    const pv = r.tracks.find(t => t.kind === 'video');
+    if (pv && pv.recovery) fact(pv.recovery.method === 'in-band' ? 'Picture settings found inside the video' : `Picture settings rebuilt from the video itself — <b>${pv.recovery.confidence} confidence</b>`, pv.recovery.confidence === 'low' ? 'w' : '');
+    fact(`Saved as <b>${esc(outExt(r))}</b> · repair takes <b>${timeWords(copyS)}</b>`);
+    $('sumActions').innerHTML = '<button class="btn ghost" id="sumRef">Choose a sample clip…</button>';
+    $('sumRef').onclick = pickReference;
   } else if (r.plan === 'mp4-noref' && r.noSample) {
     set('warn', '!', 'The picture can be rebuilt — without sound',
       'No sample clip was used, so VideoRescue rebuilt the picture from the video data alone. Without the file’s index the sound can’t be told apart from the picture.');
@@ -356,7 +370,7 @@ function renderReport() {
   // one status label at most: the verdict below says the rest
   const badges = [`<span class="file-size">${esc(r.sizeText)}</span>`];
   if (needsSample(r)) badges.push('<span class="chip warn">needs a sample clip</span>');
-  else if (r.noSample) badges.push('<span class="chip warn">picture only</span>');
+  else if (r.noSample && r.nr && r.nr.pictureOnly) badges.push('<span class="chip warn">picture only</span>');
   else if (!r.canRepair) badges.push('<span class="chip bad">can’t be repaired</span>');
   else if (isHealthy(r)) badges.push('<span class="chip good">no damage found</span>');
   $('fileBadges').innerHTML = badges.join('');

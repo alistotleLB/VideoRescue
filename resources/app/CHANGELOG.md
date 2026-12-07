@@ -2,6 +2,11 @@
 
 What changed in each version of VideoRescue. The app shows the newest section in “What’s new”.
 
+## 3.4.0 — 2026-12-07
+- Sound without a sample clip: camera recordings with uncompressed sound (most professional cameras) now get their sound back too.
+- Right speed by itself: when the sound comes back, the playback speed is measured from it, so there is nothing to set.
+- General performance and stability improvements.
+
 ## 3.3.0 — 2026-12-07
 - No sample clip? A camera, phone or drone recording that lost its index can now be rebuilt without one: you get the picture back, without the sound.
 - Playback speed: for those recordings you choose the frame rate your camera used, so the video plays at the right speed.

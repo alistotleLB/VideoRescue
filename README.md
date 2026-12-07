@@ -87,14 +87,14 @@ Needs Windows 10 or 11 (64-bit). About 100 MB.
 
 The repaired video is saved next to the original with "repaired" in its name. You can choose another folder under **Output file**, or in Settings.
 
-If VideoRescue asks for a **sample clip**, it needs a healthy video from the same camera, recorded with the same settings, to learn how the damaged one was made. Any short clip from that camera will do. No sample clip? Press **Try without a sample clip** to get the picture back without the sound.
+If VideoRescue asks for a **sample clip**, it needs a healthy video from the same camera, recorded with the same settings, to learn how the damaged one was made. Any short clip from that camera will do. No sample clip? Press **Try without a sample clip** to get the picture back, and the sound too if your camera records uncompressed sound (most professional cameras do).
 
 ## What it can fix
 
 | Kind of file | What VideoRescue does |
 |---|---|
 | **MKV and WebM** | Rebuilds the video when its start is destroyed, when it has holes from an unfinished download, when its end is cut off, or when it won't seek. Sound and subtitles are kept. |
-| **MP4 and MOV recordings that won't open** (camera, phone, drone, screen recorder) | Rebuilds the recording with the help of a sample clip from the same device. Without one, it can still bring back the picture (without sound). |
+| **MP4 and MOV recordings that won't open** (camera, phone, drone, screen recorder) | Rebuilds the recording with the help of a sample clip from the same device. Without one, it can still bring back the picture, and the sound from most professional cameras. |
 | **Unfinished MP4 downloads** | Makes the downloaded part play, skipping the holes and keeping sound in step. Some files need a sample clip. |
 | **AVI, TS, FLV and MPG** | Saves everything that can still be read into a new MKV file. |
 
@@ -102,7 +102,7 @@ If VideoRescue asks for a **sample clip**, it needs a healthy video from the sam
 
 - It can't bring back parts of a video that are really gone. Holes are skipped, so playback jumps past them. If the file came from an unfinished download, resuming that download is the only way to get the missing parts back.
 - A file with no video left in it at all, for example one that was overwritten or encrypted, can't be repaired. VideoRescue says so instead of producing a broken file.
-- Without a sample clip, a recording that lost its whole index comes back without sound, and you choose its playback speed yourself (your camera's frame rate).
+- Without a sample clip, a recording that lost its whole index comes back with its sound only if the camera recorded uncompressed sound (most professional cameras do; phones and drones usually don't). Without sound, you choose its playback speed yourself (your camera's frame rate).
 
 ## Privacy
 
@@ -120,7 +120,7 @@ No. By default VideoRescue only reads the original and writes a new file. "Repai
 Those are the holes: parts of the file that were never downloaded or were destroyed. VideoRescue skips them so the rest plays cleanly. The result screen tells you how much was skipped.
 
 **It asked for a sample clip. What do I pick?**
-A healthy video from the same camera, phone or app, recorded with the same settings (same resolution and quality). It can be a few seconds long. For a download, another video from the same source usually works. If you have none, **Try without a sample clip** rebuilds the picture without the sound; set **Playback speed** to your camera's frame rate before repairing.
+A healthy video from the same camera, phone or app, recorded with the same settings (same resolution and quality). It can be a few seconds long. For a download, another video from the same source usually works. If you have none, **Try without a sample clip** rebuilds the picture, and the sound from cameras that record it uncompressed. If the sound can't come back, set **Playback speed** to your camera's frame rate before repairing.
 
 **Which download should I choose?**
 `VideoRescue-Setup.exe` if you're not sure. Choose the portable one only if you can't or don't want to install software.

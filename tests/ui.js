@@ -180,6 +180,26 @@ check('try-without-sample', async t => {
   await a.shot('08c-picture-only-repaired');
 });
 
+check('try-without-sample-sound', async t => {
+  const a = await launch(); t.app = a;
+  const { cut } = fx.freshCameraCut('h264-pcm24-25p');
+  const f = path.join(path.dirname(cut), 'Harbour interview - camera B.mov'); fs.renameSync(cut, f);
+  await a.open(f);
+  t.ok(await a.ev(visible('#sumTry')), '"Try without a sample clip" is offered');
+  await a.ev(`document.getElementById('sumTry').click()`);
+  await sleep(300); await a.waitFor('!state.busy', 120000, 'the check without a sample clip to finish'); await sleep(400);
+  const text = await a.text();
+  t.ok(/picture and sound can be rebuilt/.test(text) && /measured from the sound/.test(text), 'the verdict says the sound is back and the speed was measured');
+  t.ok(!/No sound in the repaired copy|without sound/.test(text), 'nothing says the copy has no sound');
+  t.ok(!/picture only/.test(await a.ev(`document.getElementById('fileBadges').innerText`)), 'no "picture only" label');
+  t.ok(!(await a.ev(visible('#speedRow'))), 'no playback speed to choose: it was measured');
+  t.ok(/Saved as MOV/.test(text), 'saved as MOV, like the camera’s own files');
+  t.ok(!JARGON.test(text), 'no technical words: ' + (JARGON.exec(text) || [''])[0]);
+  await a.shot('08d-picture-and-sound');
+  await a.repair();
+  t.ok(await a.ev('state.done && /\\.mov$/i.test(state.lastOutput || "")'), 'the copy with sound is written');
+});
+
 check('cannot-repair', async t => {
   const a = await launch(); t.app = a;
   await a.open(fx.fresh('junk', null, 'Holiday clip.mkv'));
