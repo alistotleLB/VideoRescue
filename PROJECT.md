@@ -6,16 +6,14 @@ Read this before doing anything. Claude updates it at the end of every session.
 A Windows desktop app that repairs damaged or unfinished video files (MKV rebuild, lost-index MP4/MOV, salvage of other containers) without touching the original unless asked.
 
 ## Current state            (rewritten every session, 15 lines max)
-Works:   3.4.0 RELEASED 2026-12-07 (https://github.com/alistotleLB/VideoRescue/releases/tag/v3.4.0), commit be033d0. "Try without a sample clip" also brings back the sound when the camera recorded uncompressed (PCM) sound, and measures the speed from it; saved as MOV. Without such sound: picture only, speed chosen by the user (as in 3.3.0).
-         The 3 PCM test recordings come back with the original sound byte for byte, every picture at its original time, 0 decode errors.
-         Checked on the released build, quietly: engine 51/51, interface 27/27.
-         NOT COMMITTED (2026-12-07, after 3.4.0): pictures rebuilt without a sample clip now equal the original's exactly on all 5 H.264 camera test files (colours and B pictures were wrong on 3 of them in 3.3.0/3.4.0). Engine 61/61, interface 27/27 on the rebuilt build.
-Broken:  in 3.3.0 and 3.4.0 (fixed in the working tree, not released): without a sample clip, colours can be far off (chroma QP offset guessed 7 or 9 instead of 0) and B pictures slightly off (B weighting), with no decode errors. The HEVC phone test file is not rebuilt without a sample clip at all ("No HEVC configuration decodes the keyframe").
+Works:   3.4.1 RELEASED 2026-12-07 (https://github.com/alistotleLB/VideoRescue/releases/tag/v3.4.1), commit 3b4018b. "Try without a sample clip" rebuilds the picture exactly (every picture identical to the original on all 5 H.264 camera test files) and, with uncompressed (PCM) camera sound, the sound too, at the speed measured from it; saved as MOV. Without such sound: picture only, speed chosen by the user.
+         Checked on the released build, quietly: engine 61/61, interface 27/27.
+Broken:  nothing known in 3.4.1. (3.3.0 and 3.4.0 could get colours and B pictures wrong without a sample clip; fixed in 3.4.1.) The HEVC phone test file is not rebuilt without a sample clip at all ("No HEVC configuration decodes the keyframe").
          Limits: no sound without a sample clip for AAC (phones, drones) or 32-bit/float PCM, or when anything else (timecode, Sony metadata) sits between the pictures; tested only on generated footage.
 Not done: code signing; AAC sound without a sample clip; built-in camera profiles; dashcam hidden index (MIT code in PsyChonek/video-repair). Not checked: an installed older copy offering 3.3.0.
-Next:    Ali: yes/no to release the picture fix as 3.4.1. Ali tries C4/C5 with a real broken camera file. Later: HEVC without a sample clip; AAC sound.
-Not yet tried by Ali: everything in 3.1.1 to 3.4.0, the installer, the portable exe, updating.
-Waiting on Ali: checklists C3, C4 and C5; the 3.4.1 question.
+Next:    Ali tries C4/C5 with a real broken camera file. Later, in fresh sessions: HEVC without a sample clip; AAC sound without a sample clip.
+Not yet tried by Ali: everything in 3.1.1 to 3.4.1, the installer, the portable exe, updating.
+Waiting on Ali: checklists C3, C4 and C5.
 
 ## Ali's goals              (his exact words, dated; never reworded)
 "Please go over this project, and asess it from the grounds up. 1- predict any potential problems 2- propose enhancements, features. 3- Propose debugs." - Ali, 2026-11-22
@@ -219,7 +217,8 @@ Storage: test files in %TEMP%\videorescue-tests and the session scratchpad.
 | N-016 | 2026-12-07 | "Yes, fix it" | done 2026-12-07 (in 3.3.0, not committed): reference count checked at up to 5 places in the sample |
 | N-017 | 2026-12-07 | "commit and release all the changes" | done 2026-12-07: commit dab207c, release v3.3.0 |
 | N-018 | 2026-12-07 | "Yes, release 3.4.0" (after the sound-without-a-sample-clip session) | done 2026-12-07: commit be033d0, release v3.4.0 |
-| N-019 | 2026-12-07 | "Yes, fix it here" (the wrong-looking B pictures) | done 2026-12-07, not committed: B weighting and, found on the way, chroma QP offset |
+| N-019 | 2026-12-07 | "Yes, fix it here" (the wrong-looking B pictures) | done 2026-12-07: B weighting and, found on the way, chroma QP offset |
+| N-020 | 2026-12-07 | "Yes, release 3.4.1" | done 2026-12-07: commit 3b4018b, release v3.4.1 |
 
 ### Approved and locked     (changing these needs Ali's yes)
 - (none)
@@ -238,13 +237,13 @@ Storage: test files in %TEMP%\videorescue-tests and the session scratchpad.
 - A before/after timing script ran `git stash` and set aside the day's uncommitted engine changes (restored at once with `git stash pop`, checked) / cause: a loop meant to time the old code used git to swap files / rule: never use git stash, checkout or reset in measuring scripts; compare against a copy of the old file in the scratchpad.
 
 ## Handoff                   (replaced each session)
-STATE     3.4.0 released (commit be033d0). On top, NOT COMMITTED: the picture fix without a sample clip (h264.js steps 6 and 7), tests N10/N11, fixture h264-pcm-720p25-medium. Version still 3.4.0; a release would be 3.4.1 (fix only: "General performance and stability improvements.").
+STATE     3.4.1 released on GitHub 2026-12-07 (commit 3b4018b), the latest release; update feed checked (latest.yml version 3.4.1, sha512 matches the installer).
 CHANGED   engine/h264.js: x264Options (reads x264's settings text), step 6 keeps 0 unless another offset is 5% less blocky (findDip removed), step 7 fits B pictures between neighbours. tests/fixtures.js: h264-pcm-720p25-medium, freshCameraCut(name, { noSettingsText }). tests/run.js: N10, N11. docs/ARCHITECTURE.md.
 TESTS     engine 61/61, UI 27/27 on the rebuilt build, quiet.
 OPEN      B-weighting fallback margins are slim on test footage (0.4-0.8%, one exact tie that falls to implicit); fine on these files, not proven on real cameras. Intra-only 4K without settings text: the colour check takes ~40 s (no clear winner, so the wider sweep runs). The SPS written without a sample clip says 23.976 fps in its timing info even when the speed is measured from the sound (players use the container's rate; harmless so far). HEVC phone file still fails without a sample clip. AAC without an index: not tried.
 TRIED     "Sharpest local dip" of chroma blockiness (picked 7 and 9, truth 0). An edge-excess measure (rises steadily with the offset: useless). Blockiness for B weighting (picked default where the stream uses implicit).
 FINDINGS  Earlier hand checks used the WinGet ffmpeg, which made the colour step fail and fall back to 0, so 3.3.0's colour bug only shows with the bundled ffmpeg (what the app ships). x264's settings text holds the final PPS values (checked on preset medium: chroma_qp_offset=-2, weightb=1 = PPS -2 and 2).
-NEXT      Ali's yes for 3.4.1.
+NEXT      Ali: C4/C5 with real footage. Fresh sessions: HEVC without a sample clip; AAC sound without a sample clip.
 ## Log                       (append only, dated, real numbers; always last)
 - 2026-11-22 project file created. Found: Electron 38.8.6, app 3.1.0, bundled FFmpeg n7.1 (LGPL slim), Node 24.21 on PATH, WinGet ffmpeg on PATH. No git, no build scripts in folder. Full assessment written; 9 tests run (4 pass, 5 fail as listed).
 - 2026-11-22 3.1.1: fixed A1–A12 + small issues + interface problems (flat health map, check points by time with after-hole points, empty-state panel, Advanced fold, collapsible log, output name/folder, focus outlines, reduced motion, text contrast 4.0→5.0:1+, codec names). Also found and fixed: verify check points shifted by the file's start time. Tests 4/26 → 26/26. Backup at _backup/app-3.1.0-original.
@@ -264,3 +263,4 @@ NEXT      Ali's yes for 3.4.1.
 - 2026-12-07 Sound without a sample clip (session started from the 3.3.0 session). The walk now keeps the stretches it skips; uncompressed sound in them is recognised by smoothness (16/24-bit, byte order, 1-8 channels), placed on a sample clock and used to measure the speed. 3 PCM camera test files: sound byte-identical to the original, every picture at its original time, both streams start at 0, 0 decode errors, speed 50/25/50 measured. HEVC+AAC phone file: AAC refused as sound (stays as before). Found two older problems while comparing pictures with the original (B weighting on 1080p50: PSNR 23 dB; HEVC phone file not rebuildable without a sample clip), both also in 3.3.0, not fixed. Engine 51/51, UI 27/27 on the rebuilt build, quiet. Not committed.
 - 2026-12-07 N-018. Released 3.4.0: version bump, CHANGELOG 3.4.0, docs/RELEASE-NOTES-3.4.0.md, README wording (four places said "without sound"). Rebuilt and ran npm test on the shipped build (engine 51/51, UI 27/27, quiet, no Electron left); package checked (no tests folder, no media, no personal email); commit be033d0 pushed; npm run release -- --built. On GitHub: Setup 105,538,508 bytes, blockmap, Portable 97,373,630, latest.yml (version 3.4.0, sha512 matches the local installer); README download links resolve to the new files. Not checked: an installed older copy offering 3.4.0. No claude.ai page for this app.
 - 2026-12-07 N-019. Fixed pictures without a sample clip. A new test comparing every rebuilt picture with the original (bundled ffmpeg, like the app) failed on 3 of 4 H.264 camera files: B weighting wrong on 1080p50 (376/1000 identical), chroma QP offset guessed 7 (grain, chroma PSNR 17 dB) and 9 (4K intra, 6-7 dB) instead of 0. Now: x264 settings text when present, else default 0 unless another offset is 5% less blocky, and B weighting by fit between neighbouring pictures. 5 files with the text and 4 without (incl. new x264 "medium" file, offset -2): all pictures identical. Engine 61/61, UI 27/27 on the rebuilt build, quiet. Not committed.
+- 2026-12-07 N-020. Released 3.4.1 (fix only: "General performance and stability improvements."). Rebuilt and ran npm test on the shipped build (engine 61/61, UI 27/27, quiet, no Electron left); package checked (no tests, no media, no personal email); commit 3b4018b pushed; npm run release -- --built. On GitHub: Setup 105,538,967 bytes, blockmap, Portable 97,368,264, latest.yml (version 3.4.1, sha512 matches the local installer); download links resolve to the new files. Not checked: an installed older copy offering 3.4.1.
