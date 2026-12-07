@@ -2,6 +2,9 @@
 
 What changed in each version of VideoRescue. The app shows the newest section in “What’s new”.
 
+## 3.4.1 — 2026-12-07
+- General performance and stability improvements.
+
 ## 3.4.0 — 2026-12-07
 - Sound without a sample clip: camera recordings with uncompressed sound (most professional cameras) now get their sound back too.
 - Right speed by itself: when the sound comes back, the playback speed is measured from it, so there is nothing to set.

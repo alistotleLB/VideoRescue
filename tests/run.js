@@ -443,6 +443,26 @@ test('N9: a speed written in the file name does not override the speed measured 
   assert(rep.plan === 'mp4-noref' && !rep.nr.pictureOnly && rep.nr.fps.fps === 50, `fps ${rep.nr && rep.nr.fps.fps}, pictureOnly ${rep.nr && rep.nr.pictureOnly}`);
 });
 
+// N10/N11: decode errors alone miss wrong colours (chroma QP offset) and wrong B pictures (B weighting):
+// every picture must equal the original's, with x264's settings text (N10) and without it (N11, the camera case)
+const samePictures = async (name, opt) => {
+  const { full, cut } = fx.freshCameraCut(name, opt);
+  const rep = await R.analyze(cut, { noSample: true });
+  assert(rep.plan === 'mp4-noref', 'plan ' + rep.plan);
+  const res = await R.repair(rep, {});
+  const md = f => require('child_process').execFileSync('ffmpeg', ['-hide_banner', '-v', 'error', '-i', f, '-map', '0:v', '-f', 'framemd5', '-'], { encoding: 'utf8', maxBuffer: 1 << 28 })
+    .split(/\r?\n/).filter(l => l && l[0] !== '#').map(l => l.split(',').pop().trim());
+  const a = md(full), b = md(res.output);
+  const same = a.filter((h, i) => h === b[i]).length;
+  assert(a.length === b.length && same === a.length, `${same} of ${a.length} pictures identical (repaired has ${b.length})`);
+};
+for (const name of ['h264-pcm-1080p50', 'h264-pcm24-25p', 'h264-pcm-720p50-grain', 'h264-pcm-720p25-medium', 'h264-intra-4k']) {
+  test(`N10: without a sample clip every rebuilt picture is identical to the original one (${name})`, () => samePictures(name));
+}
+for (const name of ['h264-pcm-1080p50', 'h264-pcm-720p50-grain', 'h264-pcm-720p25-medium', 'h264-intra-4k']) {
+  test(`N11: the same without the encoder's settings text in the stream (${name})`, () => samePictures(name, { noSettingsText: true }));
+}
+
 // ---------------------------------------------------------------- runner
 (async () => {
   const filter = process.argv[2];

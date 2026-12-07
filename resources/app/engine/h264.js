@@ -268,6 +268,23 @@ async function decodeVariants(cfgs, frames, extra, fn) {
   return idx;
 }
 
+/**
+ * x264 writes its settings as text into the first keyframe (an SEI message: "x264 - core … options: …").
+ * Its chroma_qp_offset and weightb are exactly what the lost PPS held (the values after x264's own
+ * adjustments), so when the text is there they replace the picture-based guesses of steps 6 and 7.
+ */
+function x264Options(seq) {
+  for (const f of seq.slice(0, 64)) for (const n of f.nals) {
+    if (nalType(n) !== 6 || n.length < 40) continue;
+    const text = unescapeRbsp(n, 1, n.length).toString('latin1');
+    const at = text.indexOf('x264 - core');
+    if (at < 0) continue;
+    const opt = k => { const m = new RegExp('(?:^|\\s)' + k + '=(-?\\d+)').exec(text.slice(at)); return m ? +m[1] : null; };
+    return { cqp: opt('chroma_qp_offset'), weightb: opt('weightb') };
+  }
+  return null;
+}
+
 /** Edge-vs-interior gradient ratio at a given block grid (blockiness). */
 function blockiness(plane, w, h, grid) {
   let eb = 0, ei = 0, nb = 0, ni = 0;
@@ -631,44 +648,52 @@ async function recoverH264(packets, o = {}) {
     });
     values.forEach((v, i) => curve.set(v, sums[i]));
   };
-  const findDip = () => {
-    const xs = [...curve.keys()].sort((a, b) => a - b);
-    let best = null, bestDip = 0;
-    for (let i = 1; i < xs.length - 1; i++) {
-      if (xs[i] - xs[i - 1] !== 1 || xs[i + 1] - xs[i] !== 1) continue;
-      const c = curve.get(xs[i]); const dip = ((curve.get(xs[i - 1]) + curve.get(xs[i + 1])) / 2 - c) / c;
-      if (dip > bestDip) { bestDip = dip; best = xs[i]; }
-    }
-    return { best, bestDip, edge: best === xs[1] || best === xs[xs.length - 2] };
-  };
-  // x264 & most encoders land in −6…+2; sweep the full range only if needed
-  await sweep([-7, -6, -5, -4, -3, -2, -1, 0, 1, 2, 3]);
-  let dipRes = findDip();
-  if (!(dipRes.best !== null && dipRes.bestDip > 0.015 && !dipRes.edge)) {
-    await sweep([-12, -11, -10, -9, -8, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
-    dipRes = findDip();
+  // The x264 settings text, when the encoder left it, says both values exactly.
+  const x264 = x264Options(seq);
+  let cqpMeasured = false;
+  if (x264 && x264.cqp != null) {
+    chosen.cqp = x264.cqp; cqpMeasured = true;
+    log(`Chroma QP offset ${chosen.cqp} (from the x264 settings written in the stream).`);
+  } else {
+    // A wrong offset mis-scales the chroma residual and adds blockiness, but on clean or synthetic
+    // pictures the curve also wanders by a few per cent on its own: a sharp local dip picked 7 and 9
+    // where the truth was 0 (colours far off). So the H.264 default 0 stays unless another value is
+    // clearly less blocky than 0 itself.
+    // x264 & most encoders land in −6…+2; the wider range only when the narrow one has no clear winner
+    const lowest = () => [...curve.keys()].reduce((x, y) => (curve.get(y) < curve.get(x) ? y : x));
+    await sweep([-7, -6, -5, -4, -3, -2, -1, 0, 1, 2, 3]);
+    const clear = () => curve.get(lowest()) < 0.95 * curve.get(0);
+    if (!clear()) await sweep([-12, -11, -10, -9, -8, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    const best = lowest();
+    cqpMeasured = best !== 0 && clear();
+    chosen.cqp = cqpMeasured ? best : 0;
+    log(cqpMeasured ? `Chroma QP offset ${chosen.cqp} (${((1 - curve.get(best) / curve.get(0)) * 100).toFixed(1)}% less blocky than 0).`
+      : 'Chroma QP offset: no value clearly better than the H.264 default — using 0.');
   }
-  const cqps = [...curve.keys()].sort((a, b) => a - b), cs = cqps.map(v => curve.get(v));
-  // The correct offset shows up as a sharp local dip in blockiness (wrong offsets
-  // mis-scale the chroma residual). Noisy/flat content gives no dip -> default 0.
-  const bestDip = dipRes.bestDip, bi = dipRes.best === null ? -1 : cqps.indexOf(dipRes.best);
-  const cqpMargin = bestDip;
-  let cqpMeasured = bi >= 0 && bestDip > 0.015;
-  chosen.cqp = cqpMeasured ? cqps[bi] : 0;
-  log(cqpMeasured ? `Chroma QP offset ${chosen.cqp} (sharp blockiness minimum, ${(bestDip * 100).toFixed(1)}% dip).`
-    : 'Chroma QP offset not measurable on this content — using the H.264 default (0).');
   progress(0.8);
 
   // ---- 7. implicit vs default bi-prediction (only matters with B-frames)
   if (hasB && chosen.wb !== 1) {
-    const score = async wb => {
-      let s = 0, n = 0;
-      await decodeFrames({ ...chosen, wb }, gop.slice(0, 24), ['-skip_loop_filter', 'all'], buf => { s += blockiness(buf, width, height, 4); n++; });
-      return s / Math.max(1, n);
-    };
-    const [s0, s2] = await Promise.all([score(0), score(2)]);
-    chosen.wb = s2 <= s0 ? 2 : 0;
-    log(`B-frame weighting: ${chosen.wb === 2 ? 'implicit' : 'default'}.`);
+    if (x264 && x264.weightb != null) {
+      chosen.wb = x264.weightb ? 2 : 0;
+      log(`B-frame weighting: ${chosen.wb === 2 ? 'implicit' : 'default'} (from the x264 settings written in the stream).`);
+    } else {
+      // A wrong weighting brightens or darkens the B pictures against the pictures around them
+      // (blockiness can't see it): keep the weighting whose pictures fit best between their neighbours.
+      const score = async wb => {
+        const frames = [];
+        await decodeFrames({ ...chosen, wb }, gop.slice(0, 24), [], buf => frames.push(Buffer.from(buf.subarray(0, width * height))));
+        let sum = 0;
+        for (let t = 1; t + 1 < frames.length; t++) {
+          const p = frames[t - 1], c = frames[t], q = frames[t + 1];
+          for (let i = 0; i < c.length; i += 7) sum += Math.abs(2 * c[i] - p[i] - q[i]);
+        }
+        return sum;
+      };
+      const [s0, s2] = await Promise.all([score(0), score(2)]);
+      chosen.wb = s2 <= s0 ? 2 : 0;
+      log(`B-frame weighting: ${chosen.wb === 2 ? 'implicit' : 'default'} (fit between neighbouring pictures: ${s0 ? (s2 / s0).toFixed(3) : '-'} implicit vs default).`);
+    }
   }
   progress(0.9);
 

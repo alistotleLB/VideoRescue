@@ -78,7 +78,9 @@ const CAMERA = {
   'hevc-aac-phone': ['1920x1080', 30, ['-t', '20', '-c:v', 'libx265', '-preset', 'fast', '-x265-params', 'log-level=error', '-tag:v', 'hvc1', '-c:a', 'aac', '-b:a', '192k']],
   // grainy picture: x264 reaches back up to 4 frames now and then, but not in the first 72 frames (a 1-reference guess passed there)
   'h264-pcm-720p50-grain': ['1280x720', 50, ['-t', '12', '-vf', 'noise=alls=12:allf=t', '-c:v', 'libx264', '-preset', 'veryfast', '-b:v', '40M', '-g', '25', '-bf', '2', '-c:a', 'pcm_s16le']],
-  'h264-intra-4k': ['3840x2160', 25, ['-t', '3', '-c:v', 'libx264', '-preset', 'ultrafast', '-b:v', '400M', '-maxrate', '400M', '-bufsize', '40M', '-g', '1', '-c:a', 'pcm_s16le']],
+  // x264 "medium": chroma offset -2 and implicit B weighting, both of which change the picture if guessed wrong
+  'h264-pcm-720p25-medium': ['1280x720', 25, ['-t', '12', '-c:v', 'libx264', '-preset', 'medium', '-b:v', '12M', '-g', '25', '-c:a', 'pcm_s16le']],
+  'h264-intra-4k':['3840x2160', 25, ['-t', '3', '-c:v', 'libx264', '-preset', 'ultrafast', '-b:v', '400M', '-maxrate', '400M', '-bufsize', '40M', '-g', '1', '-c:a', 'pcm_s16le']],
 };
 function buildCamera(name) {
   const [size, rate, enc] = CAMERA[name];
@@ -89,9 +91,17 @@ function buildCamera(name) {
   }
   return full;
 }
-/** A camera recording with its index (at the end) cut off exactly, in a fresh folder. */
-function freshCameraCut(name) {
-  const full = buildCamera(name);
+/**
+ * A camera recording with its index (at the end) cut off exactly, in a fresh folder.
+ * noSettingsText: also remove the encoder's settings text (SEI), as most camera encoders don't write x264's.
+ */
+function freshCameraCut(name, { noSettingsText } = {}) {
+  let full = buildCamera(name);
+  if (noSettingsText) {
+    const bare = full.replace(/\.mov$/, '-nosei.mov');
+    if (!fs.existsSync(bare)) ff(['-i', full, '-map', '0', '-c', 'copy', '-bsf:v', 'filter_units=remove_types=6', bare]);
+    full = bare;
+  }
   const b = fs.readFileSync(full); let at = 0, moov = -1;
   while (at + 8 <= b.length) { let s = b.readUInt32BE(at); if (s === 1) s = Number(b.readBigUInt64BE(at + 8)); if (b.toString('latin1', at + 4, at + 8) === 'moov') { moov = at; break; } if (s < 8) break; at += s; }
   if (moov < 0) throw new Error(name + ' has no index at the end');
