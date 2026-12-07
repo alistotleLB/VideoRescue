@@ -89,6 +89,14 @@ class HeaderReader {
     this.bpos = pos; this.blen = n;
     return this.buf.subarray(0, Math.min(len, n));
   }
+  /** Read into a reused buffer: no new memory per call, but the bytes are valid only until the next peek. */
+  peek(pos, len) {
+    if (pos >= this.size) return Buffer.alloc(0);
+    len = Math.min(len, this.size - pos);
+    if (!this.scratch || this.scratch.length < len) this.scratch = Buffer.allocUnsafe(Math.max(len, 1 << 20));
+    const n = fs.readSync(this.fd, this.scratch, 0, len, pos); this.reads++; this.bytesRead += n;
+    return this.scratch.subarray(0, n);
+  }
   invalidate() { this.bpos = -1; }
   close() { try { fs.closeSync(this.fd); } catch (_) { /* */ } }
 }

@@ -24,12 +24,12 @@ function makeDispatcher(api, send) {
     try {
       let result;
       if (cmd === 'analyze') {
-        const report = await api.analyze(data.file, { emit, signal, referenceFile: data.reference || undefined });
+        const report = await api.analyze(data.file, { emit, signal, referenceFile: data.reference || undefined, noSample: !!data.noSample });
         current = report;
         result = publicReport(report);
       } else if (cmd === 'repair') {
         if (!current) throw new Error('Analyze a file first');
-        const r = await api.repair(current, { output: data.output, mode: data.mode || 'rebuild', trimToKeyframe: data.trim !== false, keepBroken: !!data.keepBroken, emit, signal });
+        const r = await api.repair(current, { output: data.output, mode: data.mode || 'rebuild', trimToKeyframe: data.trim !== false, keepBroken: !!data.keepBroken, fps: +data.fps || undefined, emit, signal });
         r.keepBroken = !!data.keepBroken;
         current.lastRepair = r;
         result = { keepBroken: r.keepBroken, output: r.output, inPlace: !!r.inPlace, journal: r.journal, seconds: r.seconds, clusters: r.clusters, durationMs: r.durationMs,

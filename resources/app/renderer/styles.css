@@ -409,3 +409,9 @@ body.is-done .actions::before { display: none; }
 body.is-done .actions::after { display: block; }
 body.is-done #advancedFold { order: 2; }
 body.is-done #advancedFold::after { display: none; }
+
+/* Playback speed (picture-only rebuilds): one native dropdown, drawn like the other controls */
+.speed { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 6px 10px; margin-bottom: 10px; }
+.speed select { grid-column: 1 / -1; font: inherit; min-height: 32px; padding: 4px 10px; border-radius: var(--r); border: 1px solid var(--outline); background: var(--surface-2); color: var(--text); cursor: pointer; }
+.speed select:hover { background: var(--hover); }
+.speed select:disabled { color: var(--off-text); border-color: var(--line); cursor: default; }

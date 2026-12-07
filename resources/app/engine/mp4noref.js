@@ -19,6 +19,7 @@
 //   6. A Matroska stream is generated and remuxed by ffmpeg (stream copy) into the final file.
 
 const fs = require('fs');
+const path = require('path');
 const { spawn } = require('child_process');
 const E = require('./ebml');
 const { ID } = E;
@@ -276,27 +277,170 @@ async function mapWithAudio(file, tr, mdat, vc, inGap, { log, onProgress, signal
     return { chunks, video, resolved, unresolved, mismatch, readBytes: hr.bytesRead };
   } finally { hr.close(); }
 }
-/** No tables at all: walk the media data by NAL structure; anything that isn't video is skipped. */
-async function mapVideoOnly(file, mdat, vc, inGap, { onProgress, signal }) {
+async function detectCodecByWalk(file, mdat, inGap) {
+  // A recording starts with a keyframe and the right codec accounts for nearly all of the data;
+  // reading it as the wrong codec finds many short made-up frames, so frame counts would mislead.
+  let best = null;
+  for (const c of ['hevc', 'h264']) {
+    const vc = genericVc(c);
+    const w = await mapVideoOnly(file, { start: mdat.start, end: Math.min(mdat.end, mdat.start + (16 << 20)) }, vc, inGap, { quick: true });
+    if (w.video.length < 3) continue;
+    const score = (vc.isKey(w.video[0].types) ? 1e12 : 0) + w.video.reduce((a, v) => a + v.size, 0);
+    if (!best || score > best.score) best = { codec: c, score };
+  }
+  return best ? best.codec : null;
+}
+
+/**
+ * No tables at all: walk the media data by NAL structure; anything that isn't video is skipped.
+ *
+ * Without an index the walk has to step over the sound, and a few bytes of sound (or of the inside of
+ * a picture) can pass for the start of a frame. Three guards keep those out:
+ *   - a size limit that follows the frames actually seen (no "56 MB frame" made of sound),
+ *   - the video's own signature, learnt from its first few hundred frames: which NAL headers start a
+ *     frame, which slice headers and picture types occur and which settings number (PPS) is used,
+ *   - when two starts still overlap, the one that leaves the fewest unexplained bytes wins.
+ */
+async function mapVideoOnly(file, mdat, vc, inGap, { onProgress, signal, quick } = {}) {
   const hr = new HeaderReader(file, { block: 64 * 1024 });
-  try {
+  hr.sane = new Map();   // each frame's deep check is done once, however often the walk looks at it
+  const H = vc.hdrLen;
+  const keyAt = p => { const h = hr.get(p, H); return H === 2 ? h[0] * 256 + h[1] : h[0]; };
+  const sliceInfo = p => {
+    const n = Buffer.from(hr.get(p, 24)); const key = H === 2 ? n[0] * 256 + n[1] : n[0];
+    let pps = -1, st = -1;
+    try {
+      if (vc.codec === 'h264') { const r = new BitReader(unescapeRbsp(n, 1, 24)); r.ue(); st = r.ue() % 5; pps = r.ue(); }
+      else { const t = (n[0] >> 1) & 0x3F; const r = new BitReader(unescapeRbsp(n, 2, 24)); r.u(1); if (t >= 16 && t <= 23) r.u(1); pps = r.ue(); }
+    } catch (_) { /* unreadable: matches nothing */ }
+    return { key, pps, st };
+  };
+  // headers a real stream may show at any time, even if its first frames did not (keyframes, parameter sets, delimiters)
+  const always = vc.codec === 'h264'
+    ? { lead: [0x25, 0x45, 0x65, 0x27, 0x47, 0x67, 0x28, 0x48, 0x68, 0x06, 0x09], slice: [0x25, 0x45, 0x65], st: [2] }
+    // HEVC: keyframes (16-21), the pictures that may follow one (RADL/RASL, 6-9), parameter sets, delimiter, SEI
+    : { lead: [6, 7, 8, 9, 16, 17, 18, 19, 20, 21, 32, 33, 34, 35, 39].map(t => (t << 1) * 256 + 1), slice: [6, 7, 8, 9, 16, 17, 18, 19, 20, 21].map(t => (t << 1) * 256 + 1), st: [] };
+  const signature = aus => {
+    const count = () => new Map(), add = (m, k) => m.set(k, (m.get(k) || 0) + 1);
+    const lead = count(), slice = count(), pps = count(), st = count();
+    for (const au of aus) { add(lead, keyAt(au.pos + 4)); const si = sliceInfo(au.fsp); add(slice, si.key); add(pps, si.pps); if (si.st >= 0) add(st, si.st); }
+    const min = Math.max(2, Math.ceil(aus.length / 100));
+    const keep = (m, extra = []) => new Set([...[...m].filter(([, n]) => n >= min).map(([k]) => k), ...extra]);
+    return { lead: keep(lead, always.lead), slice: keep(slice, always.slice), pps: keep(pps), st: keep(st, always.st) };
+  };
+  const fits = (sig, au) => {
+    if (!sig) return true;
+    if (!sig.lead.has(keyAt(au.pos + 4))) return false;
+    const si = sliceInfo(au.fsp || au.firstSlicePos);
+    return sig.slice.has(si.key) && sig.pps.has(si.pps) && (vc.codec !== 'h264' || sig.st.has(si.st));
+  };
+
+  const walk = async (sig, maxAus) => {
     const video = []; let pos = mdat.start, lossNext = false, lastT = Date.now();
-    while (pos < mdat.end) {
-      if (signal && signal.aborted) throw new Error('Cancelled');
-      if (Date.now() - lastT > 100) { await sleep0(); lastT = Date.now(); if (onProgress) onProgress((pos - mdat.start) / (mdat.end - mdat.start), { frames: video.length }); }
-      const r = mp4.readVideoRun(hr, pos, mdat.end, vc, 256 << 20, Infinity, 1);
-      if (r) { r.aus.forEach((au, i) => { au.fsp = au.firstSlicePos; au.anchor = null; au.loss = i === 0 && lossNext; video.push(au); }); pos = r.end; lossNext = false; continue; }
-      let q = -1;
-      for (let c = pos + 1; c < Math.min(mdat.end, pos + (64 << 20)); c++) {
-        const h = hr.get(c, 6); if (h.length < 6) break;
-        if (!vc.validType(h[4], h[5])) continue;
-        if (mp4.videoStartsAt(hr, c, mdat.end, vc, 256 << 20)) { q = c; break; }
+    let biggest = 0, widestGap = 0; const recentGaps = [];
+    const maxNal = () => Math.max(4 << 20, 3 * biggest);
+    // NAL headers that may start a frame, as a table (one entry per header byte, or byte pair for HEVC)
+    const headOk = new Uint8Array(H === 2 ? 65536 : 256);
+    for (let k = 0; k < headOk.length; k++) headOk[k] = vc.validType(H === 2 ? k >> 8 : k, k & 255) && (!sig || sig.lead.has(k)) ? 1 : 0;
+    // does a believable run of video start exactly at c?
+    const startsHere = (c, lim) => {
+      const h = hr.get(c, 6); if (h.length < 6) return false;
+      // cheap tests first; the full check below scans the whole NAL unit for impossible byte patterns
+      if (!headOk[H === 2 ? h[4] * 256 + h[5] : h[4]]) return false;
+      const len = h.readUInt32BE(0);
+      if (len < H + 1 || len > lim || c + 4 + len > mdat.end) return false;
+      if (vc.isSlice(h.subarray(4))) {
+        if (!vc.plausibleFirstSlice(Buffer.from(hr.get(c + 4, Math.min(len, 24))))) return false;
+        if (sig) { const si = sliceInfo(c + 4); if (!sig.slice.has(si.key) || !sig.pps.has(si.pps) || (vc.codec === 'h264' && !sig.st.has(si.st))) return false; }
       }
-      if (q < 0) break;
-      if (q - pos > 65536 || inGap(pos, q)) lossNext = true;
+      // the frame must look like this video's frames (a shallow read: headers only) before the deep check
+      if (sig) { const r = mp4.readVideoRun(hr, c, mdat.end, vc, lim, 1, 0); if (!r || !fits(sig, r.aus[0])) return false; }
+      return mp4.videoStartsAt(hr, c, mdat.end, vc, lim);
+    };
+    // first position from "from" where a believable run of video starts (-1: none within "span").
+    // Reads growing blocks and filters every byte position with the header table and the length's top
+    // byte in a tight loop; only the few positions that pass get the full check.
+    const nextStart = (from, span) => {
+      const lim = maxNal(), stop = Math.min(mdat.end, from + span), wide = lim >= 1 << 24;
+      for (let base = from, step = 64 << 10; base < stop; base += step, step = Math.min(step * 2, 4 << 20)) {
+        const n = Math.min(step, stop - base), want = Math.min(n + 6, mdat.end - base);
+        const b = want > hr.block ? hr.get(base, want) : Buffer.from(hr.get(base, want));   // a copy: the checks reuse the reader's buffer
+        const top = Math.min(n, b.length - 5);
+        if (H === 2) {
+          for (let i = 0; i < top; i++) if (headOk[b[i + 4] * 256 + b[i + 5]] && (wide || b[i] === 0) && startsHere(base + i, lim)) return base + i;
+        } else {
+          for (let i = 0; i < top; i++) if (headOk[b[i + 4]] && (wide || b[i] === 0) && startsHere(base + i, lim)) return base + i;
+        }
+        if (b.length < want) break;
+      }
+      return -1;
+    };
+    // Cameras usually write the same amount of sound between pictures: try where that pattern says the
+    // next frame is before searching for it. Only a gap seen at least twice recently counts as a pattern.
+    const guessStart = pos => {
+      const seen = new Map(); for (const g of recentGaps) seen.set(g, (seen.get(g) || 0) + 1);
+      const lim = maxNal();
+      for (const [g] of [...seen].filter(([, n]) => n >= 2).sort((x, y) => y[1] - x[1]).slice(0, 3)) {
+        if (pos + g < mdat.end && startsHere(pos + g, lim)) return pos + g;
+      }
+      return -1;
+    };
+    // overlapping starts: keep the one that leaves the fewest unexplained bytes before the next frame
+    const pickStart = (pos, q) => {
+      const r = mp4.readVideoRun(hr, q, mdat.end, vc, maxNal(), 1, 0);
+      if (!r) return q;
+      const window = Math.min(r.aus[0].size, Math.max(64 << 10, 2 * widestGap));
+      const cands = [q];
+      for (let c = q + 1; c < q + window && cands.length < 6;) { const n = nextStart(c, q + window - c); if (n < 0) break; cands.push(n); c = n + 1; }
+      if (cands.length === 1) return q;
+      const look = Math.max(256 << 10, 4 * widestGap);
+      let best = q, bestCost = Infinity;
+      for (const c of cands) {
+        const rr = mp4.readVideoRun(hr, c, mdat.end, vc, maxNal(), Infinity, 1); if (!rr) continue;
+        const after = rr.end >= mdat.end ? rr.end : nextStart(rr.end, look);
+        const cost = (c - pos) + (after < 0 ? look : after - rr.end);
+        if (cost < bestCost) { bestCost = cost; best = c; }
+      }
+      return best;
+    };
+    while (pos < mdat.end && video.length < maxAus) {
+      if (signal && signal.aborted) throw new Error('Cancelled');
+      if (Date.now() - lastT > 100) { await sleep0(); lastT = Date.now(); if (onProgress && sig) onProgress((pos - mdat.start) / (mdat.end - mdat.start), { frames: video.length }); }
+      let r = mp4.readVideoRun(hr, pos, mdat.end, vc, maxNal(), Infinity, 1);
+      // the first picture may be very big (high-bitrate intra cameras): allowed for the first frame only
+      if (!r && !video.length) r = mp4.readVideoRun(hr, pos, mdat.end, vc, 64 << 20, 1, 1);
+      if (r) {
+        r.aus.forEach(au => { au.fsp = au.firstSlicePos; });
+        let k = 0; while (k < r.aus.length && fits(sig, r.aus[k])) k++;     // a run ends where the frames stop looking like this video
+        if (k > 0) {
+          r.aus.slice(0, k).forEach((au, i) => { au.anchor = null; au.loss = i === 0 && lossNext; video.push(au); if (au.size > biggest) biggest = au.size; });
+          const last = r.aus[k - 1]; pos = last.pos + last.size; lossNext = false; continue;
+        }
+      }
+      let q = sig && recentGaps.length >= 3 ? guessStart(pos) : -1;
+      if (q < 0) {
+        q = nextStart(pos + 1, 64 << 20);
+        if (q < 0) break;
+        if (sig) q = pickStart(pos, q);        // only once the signature is known: before that it can prefer a fake start inside a picture
+      }
+      if (video.length) {
+        // the stretch skipped is normally one chunk of sound (cameras write up to about a second of it at
+        // once); only a zero-filled hole or a stretch far longer than the usual chunk means lost pictures
+        const g = q - pos;
+        const usual = recentGaps.length ? recentGaps.slice().sort((x, y) => x - y)[recentGaps.length >> 1] : 0;
+        if (inGap(pos, q) || g > (recentGaps.length >= 3 ? Math.max(65536, 4 * usual) : 8 << 20)) lossNext = true;
+        else { recentGaps.push(g); if (recentGaps.length > 32) recentGaps.shift(); if (g > widestGap) widestGap = g; }
+      }
       pos = q;
     }
-    return { chunks: [], video };
+    return video;
+  };
+
+  try {
+    const first = await walk(null, 300);
+    if (quick) return { chunks: [], video: first };
+    const sig = first.length >= 10 ? signature(first) : null;
+    return { chunks: [], video: sig ? await walk(sig, Infinity) : await walk(null, Infinity), signature: sig };
   } finally { hr.close(); }
 }
 
@@ -432,7 +576,10 @@ function computeTiming(file, video, vc, fps, secsPerSample, log) {
 }
 
 // ------------------------------------------------------------------ analysis
-async function analyze(file, { gaps = [], hintW, hintH, log = () => {}, onProgress, signal, rec: knownRec, onRec, reference, requireTables } = {}) {
+async function analyze(file, { gaps = [], hintW, hintH, log = () => {}, onProgress, signal, rec: knownRec, onRec, reference, requireTables, fps: chosenFps } = {}) {
+  // frame rate when there is no sound to measure it against: the user's choice, else one written in the file name
+  const nameFps = /(\d{2}(?:\.\d+)?)\s*fps/i.exec(path.basename(file));
+  const fpsHint = chosenFps || (nameFps ? parseFloat(nameFps[1]) : null);
   const size = fs.statSync(file).size;
   const r = new E.FileReader(file, 1 << 20);
   let top; try { top = mp4.topLevel(r); } finally { r.close(); }
@@ -457,6 +604,9 @@ async function analyze(file, { gaps = [], hintW, hintH, log = () => {}, onProgre
       t.kind = s0 && tileRegion(hr, o, o + s0, vc, inGap).ok ? 'video' : 'audio';
     }
   } finally { hr.close(); }
+  // Cameras may write sound first, or a single picture between chunks of sound: then look for the
+  // first pictures further in, with each codec, and keep the one that finds a steady run of frames.
+  if (!codec && !tables.length) codec = await detectCodecByWalk(file, mdat, inGap);
   if (!codec) throw new Error('The media data does not start with H.264/HEVC video');
   log(`Video codec: ${codec === 'hevc' ? 'H.265/HEVC' : 'H.264/AVC'} (length-prefixed NAL units).`);
   const gvc = genericVc(codec);
@@ -500,7 +650,7 @@ async function analyze(file, { gaps = [], hintW, hintH, log = () => {}, onProgre
     if (reference && rec.method !== 'reference' && rec.confidence === 'low') { const e = new Error('The reference video\'s settings do not fit this video'); e.stage = 'video'; throw e; }
   } else {
     const h264 = require('./h264');
-    try { rec = await h264.recoverH264(sample.map((p, i) => ({ ...p, pts: i })), { log, reference, progress: progress(0.45, 0.85) }); }
+    try { rec = await h264.recoverH264(sample.map((p, i) => ({ ...p, pts: i })), { log, reference, noTimestamps: true, fps: fpsHint, progress: progress(0.45, 0.85) }); }
     catch (e) { e.stage = 'video'; throw e; }
   }
   if (!knownRec && onRec) onRec(rec);
@@ -538,8 +688,8 @@ async function analyze(file, { gaps = [], hintW, hintH, log = () => {}, onProgre
     } else log('Audio format could not be identified — the audio is left out.');
   }
   if (!fpsInfo) {
-    const fps = /(\d{2}(?:\.\d+)?)\s*fps/i.exec(file) ? parseFloat(/(\d{2}(?:\.\d+)?)\s*fps/i.exec(file)[1]) : 24000 / 1001;
-    fpsInfo = { fps, measured: null, snapped: false };
+    const fps = fpsHint || 24000 / 1001;
+    fpsInfo = { fps, measured: null, snapped: false, assumed: true, chosen: !!chosenFps };
     log(`Frame rate assumed: ${fps.toFixed(3)} fps (no audio clock to measure it).`);
   }
   const timing = computeTiming(file, walk.video, vc, fpsInfo.fps, secsPerSample, log);
@@ -677,4 +827,12 @@ function makePipeWriter(proc, stderrTail = () => '') {
   });
 }
 
-module.exports = { makePipeWriter, mapWithAudio, makeGapTest, analyze, write, salvageTables, findTables, partialStsc, tileRegion, genericVc, snapFps };
+/** Picture-only rebuild: its frames are numbered 0, 1, 2…, so a new frame rate only rescales the clock. */
+function setFrameRate(a, fps) {
+  if (!(fps > 0) || a.audio) return a;
+  a.durationMs = a.durationMs * a.fps.fps / fps;
+  a.fps = { ...a.fps, fps, chosen: true };
+  return a;
+}
+
+module.exports = { mapVideoOnly, setFrameRate, makePipeWriter, mapWithAudio, makeGapTest, analyze, write, salvageTables, findTables, partialStsc, tileRegion, genericVc, snapFps };

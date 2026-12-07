@@ -2,6 +2,11 @@
 
 What changed in each version of VideoRescue. The app shows the newest section in “What’s new”.
 
+## 3.3.0 — 2026-12-07
+- No sample clip? A camera, phone or drone recording that lost its index can now be rebuilt without one: you get the picture back, without the sound.
+- Playback speed: for those recordings you choose the frame rate your camera used, so the video plays at the right speed.
+- General performance and stability improvements.
+
 ## 3.2.1 — 2026-12-04
 - Long recordings: cut-off camera, phone and screen recordings of 40 minutes or more can now be repaired.
 - Honest results: if the drive fills up or is unplugged while saving, the unfinished copy is removed and the app says so, instead of keeping a file that looks finished.

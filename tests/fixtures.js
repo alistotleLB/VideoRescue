@@ -66,4 +66,38 @@ function fresh(kind, sub, name) {
   return f;
 }
 
-module.exports = { build, fresh, buildLong, freshLongCut, DIR };
+/**
+ * Camera-style recordings for the rebuild without a sample clip (made once, ~1 min). Each one reproduces a
+ * case that once went wrong: sound bytes passing for a frame start (1080p50 + PCM), a single picture between
+ * chunks of sound (25p + 24-bit PCM), rare HEVC picture types after a keyframe (phone HEVC + AAC) and fake
+ * starts inside big intra pictures (4K all-intra).
+ */
+const CAMERA = {
+  'h264-pcm-1080p50': ['1920x1080', 50, ['-t', '20', '-c:v', 'libx264', '-preset', 'veryfast', '-b:v', '30M', '-g', '25', '-bf', '2', '-c:a', 'pcm_s16le']],
+  'h264-pcm24-25p': ['1920x1080', 25, ['-t', '20', '-c:v', 'libx264', '-preset', 'veryfast', '-profile:v', 'main', '-bf', '0', '-g', '12', '-c:a', 'pcm_s24le']],
+  'hevc-aac-phone': ['1920x1080', 30, ['-t', '20', '-c:v', 'libx265', '-preset', 'fast', '-x265-params', 'log-level=error', '-tag:v', 'hvc1', '-c:a', 'aac', '-b:a', '192k']],
+  // grainy picture: x264 reaches back up to 4 frames now and then, but not in the first 72 frames (a 1-reference guess passed there)
+  'h264-pcm-720p50-grain': ['1280x720', 50, ['-t', '12', '-vf', 'noise=alls=12:allf=t', '-c:v', 'libx264', '-preset', 'veryfast', '-b:v', '40M', '-g', '25', '-bf', '2', '-c:a', 'pcm_s16le']],
+  'h264-intra-4k': ['3840x2160', 25, ['-t', '3', '-c:v', 'libx264', '-preset', 'ultrafast', '-b:v', '400M', '-maxrate', '400M', '-bufsize', '40M', '-g', '1', '-c:a', 'pcm_s16le']],
+};
+function buildCamera(name) {
+  const [size, rate, enc] = CAMERA[name];
+  const d = path.join(DIR, 'camera'); fs.mkdirSync(d, { recursive: true });
+  const full = path.join(d, name + '.mov');
+  if (!fs.existsSync(full)) {
+    ff(['-f', 'lavfi', '-i', `testsrc2=size=${size}:rate=${rate}`, '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:beep_factor=4', '-ac', '2', ...enc, full]);
+  }
+  return full;
+}
+/** A camera recording with its index (at the end) cut off exactly, in a fresh folder. */
+function freshCameraCut(name) {
+  const full = buildCamera(name);
+  const b = fs.readFileSync(full); let at = 0, moov = -1;
+  while (at + 8 <= b.length) { let s = b.readUInt32BE(at); if (s === 1) s = Number(b.readBigUInt64BE(at + 8)); if (b.toString('latin1', at + 4, at + 8) === 'moov') { moov = at; break; } if (s < 8) break; at += s; }
+  if (moov < 0) throw new Error(name + ' has no index at the end');
+  const d = path.join(DIR, 'run', name + '-' + Date.now()); fs.mkdirSync(d, { recursive: true });
+  const f = path.join(d, 'Camera clip.mov'); fs.writeFileSync(f, b.subarray(0, moov));
+  return { full, cut: f };
+}
+
+module.exports = { build, fresh, buildLong, freshLongCut, buildCamera, freshCameraCut, CAMERA: Object.keys(CAMERA), DIR };

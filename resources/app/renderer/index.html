@@ -147,6 +147,15 @@
 
     <div class="panel-section" id="recoverySection">
       <div class="sec-title">Recovery options</div>
+      <label class="speed hidden" id="speedRow" data-tip="A recording rebuilt without its sound has no clock to say how fast it plays. Choose the frame rate the camera was set to (phones usually record at 30).">
+        <span>Playback speed</span><i class="info" aria-hidden="true"></i>
+        <select id="optFps">
+          <option value="23.976">23.976 frames a second</option><option value="24">24 frames a second</option>
+          <option value="25">25 frames a second</option><option value="29.97">29.97 frames a second</option>
+          <option value="30">30 frames a second</option><option value="50">50 frames a second</option>
+          <option value="59.94">59.94 frames a second</option><option value="60">60 frames a second</option>
+        </select>
+      </label>
       <label class="check"><input type="checkbox" id="optTrim" checked><span>Start at the first clean picture</span></label>
       <label class="check" data-tip="More footage survives, but the picture smears for a moment after each hole. Off: playback jumps cleanly past each hole."><input type="checkbox" id="optKeep"><span>Keep damaged frames after holes</span><i class="info" aria-hidden="true"></i></label>
     </div>

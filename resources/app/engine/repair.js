@@ -93,7 +93,7 @@ const DOWNLOAD_MARKER = /\.(fdmdownload|part|crdownload|!ut|!qb|bc!|aria2|downlo
 /**
  * Analyze a damaged file. `emit(event)` receives {type:'phase'|'progress'|'log', ...}.
  */
-async function analyze(file, { emit = () => {}, signal, referenceFile, hints, scanMode = 'quick' } = {}) {
+async function analyze(file, { emit = () => {}, signal, referenceFile, hints, scanMode = 'quick', noSample = false, fps } = {}) {
   const log = msg => emit({ type: 'log', msg });
   const phase = (name, label) => emit({ type: 'phase', name, label });
   const progress = (name, value) => emit({ type: 'progress', name, value });
@@ -139,7 +139,7 @@ async function analyze(file, { emit = () => {}, signal, referenceFile, hints, sc
           let a = null, why = null;
           try {
             const hint = hintsFromName(file).hintH;   // file name only — a folder called "1080" must not change the guess
-            a = await noref.analyze(file, { gaps: scan.gaps, hintH: hint, log, signal, reference: refCfg.hevc || refCfg.h264, requireTables: true,
+            a = await noref.analyze(file, { gaps: scan.gaps, hintH: hint, log, signal, reference: refCfg.hevc || refCfg.h264, requireTables: !(noSample && !referenceFile), fps,
               onProgress: (v, info) => emit({ type: 'progress', name: 'tracks', value: v, info: info && info.frames ? `${info.frames} frames found` : undefined }) });
           } catch (e) { if (signal && signal.aborted) throw e; why = e; log(`Rebuild without a reference stopped: ${e.message}`); }
           if (a) {
@@ -152,7 +152,13 @@ async function analyze(file, { emit = () => {}, signal, referenceFile, hints, sc
               recovery: { method: r.method, confidence: r.confidence, checks: r.checks || [] } }];
             if (a.audio) report.tracks.push({ number: 2, kind: 'audio', codec: a.audio.codec.toUpperCase().replace('EAC3', 'E-AC-3').replace('AC3', 'AC-3'), sampleRate: a.audio.sampleRate, channels: a.audio.channels, confidence: 'high', notes: ['copied untouched'] });
             report.lostStartMs = 0; report.recoveredMs = a.durationMs; report.endMs = a.durationMs;
-            report.nr = { frames: a.frames, dropped: a.timing.dropped, stretches: a.timing.segments, audioSeconds: a.audioSeconds, fps: a.fps };
+            report.nr = { frames: a.frames, dropped: a.timing.dropped, stretches: a.timing.segments, audioSeconds: a.audioSeconds, fps: a.fps,
+              pictureOnly: !a.audio, fpsGuessed: !!a.fps.assumed && !a.fps.chosen, fromStructure: !a.aTrack };
+            if (!a.aTrack) {
+              report.noSample = true;
+              report.issues.push({ level: 'info', text: 'Rebuilt without a sample clip: the picture only. The sound could not be separated from the picture without the index.' });
+              if (a.fps.assumed) report.issues.push({ level: 'info', text: `Playback speed guessed: ${a.fps.fps.toFixed(3)} frames per second.` });
+            }
             log(`Ready: ${a.frames.toLocaleString()} frames (${fmtTime(a.durationMs)})${a.audio ? `, ${a.audio.codec.toUpperCase()} audio` : ''}.`);
             phase('probe', 'Test-decoding the rebuilt video');
             const tmp = path.join(os.tmpdir(), `videorescue-nr-${process.pid}-${Date.now()}.mkv`);
@@ -170,12 +176,15 @@ async function analyze(file, { emit = () => {}, signal, referenceFile, hints, sc
           }
           if (why && why.stage === 'video' && !referenceFile) {
             report.plan = 'needs-reference'; report.canRepair = false; report.needsReference = true; report.referenceReason = 'encoder';
+            if (noSample) report.triedWithoutSample = true;
             report.issues.push({ level: 'info', text: 'Everything else was rebuilt (frame map, timing, sound), but the video encoder\'s settings were in the missing part. Choose any video encoded the same way, for example another release from the same uploader.' });
             return report;
           }
         }
         if (!referenceFile) {
           report.plan = 'needs-reference'; report.canRepair = false; report.needsReference = true;
+          // nothing of the index survived: a picture-only rebuild can still be tried (or failed already)
+          if (noSample) report.triedWithoutSample = true; else report.canTryWithoutSample = true;
           report.issues.push({ level: 'info', text: 'Choose a reference clip: any short, healthy recording made with the same camera and the same settings (resolution, frame rate, codec, audio).' });
           return report;
         }
@@ -380,7 +389,7 @@ function pickParams(p, r) {
  * Rebuild the file. Every mode except in-place writes to `<name>.partial.<ext>` and renames it to the
  * final name only when everything succeeded; on failure or Cancel the partial file is deleted.
  */
-async function repair(report, { output, mode = 'rebuild', trimToKeyframe = true, keepBroken = false, emit = () => {}, signal, timeBudgetMs, resume } = {}) {
+async function repair(report, { output, mode = 'rebuild', trimToKeyframe = true, keepBroken = false, emit = () => {}, signal, timeBudgetMs, resume, fps } = {}) {
   const log = msg => emit({ type: 'log', msg });
   const out = output || report.output;
   const t0 = Date.now();
@@ -404,7 +413,7 @@ async function repair(report, { output, mode = 'rebuild', trimToKeyframe = true,
   }
   let res;
   try {
-    res = await writeRepair(report, part, { out, trimToKeyframe, keepBroken, emit, signal, timeBudgetMs, resume, t0, log, di });
+    res = await writeRepair(report, part, { out, trimToKeyframe, keepBroken, emit, signal, timeBudgetMs, resume, t0, log, di, fps });
   } catch (e) {
     removeQuietly(part);
     if (signal && signal.aborted) throw ff.cancelled();
@@ -415,7 +424,7 @@ async function repair(report, { output, mode = 'rebuild', trimToKeyframe = true,
   return { ...res, output: out };
 }
 
-async function writeRepair(report, part, { out, trimToKeyframe, keepBroken, emit, signal, timeBudgetMs, resume, t0, log, di }) {
+async function writeRepair(report, part, { out, trimToKeyframe, keepBroken, emit, signal, timeBudgetMs, resume, t0, log, di, fps }) {
   if (report.plan === 'mp4-orphan') {
     emit({ type: 'phase', name: 'repair', label: 'Rebuilding the recording' });
     const a = report._state.orphan;
@@ -435,6 +444,7 @@ async function writeRepair(report, part, { out, trimToKeyframe, keepBroken, emit
   if (report.plan === 'mp4-noref') {
     emit({ type: 'phase', name: 'repair', label: 'Rebuilding the video' });
     const a = report._state.noref;
+    if (fps && report.nr && report.nr.pictureOnly && fps !== a.fps.fps) { noref.setFrameRate(a, fps); log(`Frame rate set to ${fps} frames per second.`); }
     const w = await noref.write(a, part, { signal, log,
       onProgress: (v, info) => emit({ type: 'progress', name: 'repair', value: v, info: info && `${info.frames.toLocaleString()} frames and sound blocks written` }) });
     emit({ type: 'progress', name: 'repair', value: 1, info: 'done' });

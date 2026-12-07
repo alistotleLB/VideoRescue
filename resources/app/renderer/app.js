@@ -258,7 +258,7 @@ function renderSummary(r, stage) {
   const unfinished = (r.issues || []).some(i => /unfinished-download marker/.test(i.text));
   const mbps = 150 * 1048576, copyS = (r.spaceNeeded || r.size) / mbps;
   const timeWords = s => (s < 60 ? 'under a minute' : `about ${Math.round(s / 60)} min`);
-  if (r.plan === 'needs-reference' && r.referenceReason === 'encoder') {
+  if (r.plan === 'needs-reference' && r.referenceReason === 'encoder' && !r.triedWithoutSample) {
     setState('needsref');
     set('warn', '!', 'Almost there — VideoRescue needs one sample clip',
       'This download is missing its index. VideoRescue rebuilt the frame map, timing and sound from what survived, but the settings the video was encoded with were in the missing part.');
@@ -273,8 +273,12 @@ function renderSummary(r, stage) {
       'The camera, drone or phone stopped before writing the file’s index, so nothing can open it. The picture and sound are still inside.');
     fact(`<b>${esc(r.sizeText)}</b> of recorded data is still in the file`);
     fact('Choose a <b>short healthy clip</b> recorded on the same device with the same settings (resolution, frame rate, format) as a sample clip', 'w');
-    $('sumActions').innerHTML = '<button class="btn primary" id="sumRef">Choose a sample clip…</button>';
+    if (r.canTryWithoutSample) fact('No sample clip? VideoRescue can try to rebuild <b>the picture only</b>, without the sound', 'w');
+    if (r.triedWithoutSample) fact('Rebuilding without a sample clip didn’t work for this recording', 'b');
+    $('sumActions').innerHTML = '<button class="btn primary" id="sumRef">Choose a sample clip…</button>' +
+      (r.canTryWithoutSample ? '<button class="btn ghost" id="sumTry">Try without a sample clip</button>' : '');
     $('sumRef').onclick = pickReference;
+    if (r.canTryWithoutSample) $('sumTry').onclick = () => openFile(state.file, { keepReference: true, noSample: true });
   } else if (!r.canRepair) {
     setState('dead');
     set('bad', '✕', 'This file can’t be repaired automatically', 'VideoRescue couldn’t find any video it recognises in this file.');
@@ -289,6 +293,17 @@ function renderSummary(r, stage) {
     fact('Saved as <b>MOV</b>, ready for DaVinci Resolve');
     if (r.tracks.some(t => /AAC/.test(t.codec || '') || (t.notes || []).some(n => /PCM/.test(n)))) fact('AAC sound is saved as 24-bit PCM (no quality loss)');
     fact(`Repair takes <b>${timeWords(copyS)}</b>`);
+  } else if (r.plan === 'mp4-noref' && r.noSample) {
+    set('warn', '!', 'The picture can be rebuilt — without sound',
+      'No sample clip was used, so VideoRescue rebuilt the picture from the video data alone. Without the file’s index the sound can’t be told apart from the picture.');
+    fact(`About <b>${approxDuration(r.recoveredMs)}</b> of video, ${r.nr.frames.toLocaleString()} frames`);
+    fact('No sound in the repaired copy: a sample clip from the same camera brings it back, with the exact speed', 'w');
+    if (r.nr.fpsGuessed) fact('Playback speed is a guess: set your camera’s frame rate under <b>Recovery options</b>', 'w');
+    const pv = r.tracks.find(t => t.kind === 'video');
+    if (pv && pv.recovery) fact(pv.recovery.method === 'in-band' ? 'Picture settings found inside the video' : `Picture settings rebuilt from the video itself — <b>${pv.recovery.confidence} confidence</b>`, pv.recovery.confidence === 'low' ? 'w' : '');
+    fact(`Saved as <b>MP4</b> · repair takes <b>${timeWords(copyS)}</b>`);
+    $('sumActions').innerHTML = '<button class="btn ghost" id="sumRef">Choose a sample clip…</button>';
+    $('sumRef').onclick = pickReference;
   } else if (r.plan === 'mp4-noref') {
     set(intact >= 80 ? 'good' : 'warn', intact >= 80 ? '✓' : '!', intact >= 99.5 ? 'This video can be rebuilt' : 'This video can be rebuilt — the missing parts are skipped',
       'Its index (the part players need to open it) was missing. VideoRescue rebuilt it from the video data itself and the part of the index that survived.');
@@ -341,6 +356,7 @@ function renderReport() {
   // one status label at most: the verdict below says the rest
   const badges = [`<span class="file-size">${esc(r.sizeText)}</span>`];
   if (needsSample(r)) badges.push('<span class="chip warn">needs a sample clip</span>');
+  else if (r.noSample) badges.push('<span class="chip warn">picture only</span>');
   else if (!r.canRepair) badges.push('<span class="chip bad">can’t be repaired</span>');
   else if (isHealthy(r)) badges.push('<span class="chip good">no damage found</span>');
   $('fileBadges').innerHTML = badges.join('');
@@ -403,6 +419,12 @@ function renderReport() {
   if (!ip && ipInput.checked) document.querySelector('input[name=mode][value=rebuild]').checked = true;
   $('refLabel').innerHTML = `Sample clip <span class="muted">(${needsSample(r) ? 'needed for this file' : 'optional'})</span><i class="info" aria-hidden="true"></i>`;
   if (needsSample(r)) $('advancedFold').open = true;            // the sample clip lives under Advanced; show it when it is needed
+  const speed = !!(r.nr && r.nr.pictureOnly);
+  $('speedRow').classList.toggle('hidden', !speed);
+  if (speed) {
+    const opts = [...$('optFps').options].map(o => +o.value);
+    $('optFps').value = String(opts.reduce((a, b) => (Math.abs(b - r.nr.fps.fps) < Math.abs(a - r.nr.fps.fps) ? b : a)));
+  }
   applyMode();
   updateDriveTip();
   $('changeOut').disabled = !r.canRepair;
@@ -512,12 +534,12 @@ function setBusy(b) {
   if (b) { $('workLabel').textContent = 'Working…'; $('workBar').style.width = '0%'; $('workInfo').textContent = ''; $('progressFold').open = true; }
   else $('progressFold').open = !!document.querySelector('.step.failed');
   document.querySelectorAll('input[name=mode]').forEach(r => { r.disabled = b || (r.value === 'inplace' && !(state.report && state.report.inPlace && state.report.inPlace.possible)); });
-  ['optTrim', 'optKeep', 'optGpu'].forEach(id => { $(id).disabled = b; });
+  ['optTrim', 'optKeep', 'optGpu', 'optFps'].forEach(id => { $(id).disabled = b; });
   $('browse').disabled = b; $('changeFile').disabled = b; $('pickRef').disabled = b; $('changeOut').disabled = b || !(state.report && state.report.canRepair);
   refreshMain();
 }
 
-async function openFile(file, { keepReference = false } = {}) {
+async function openFile(file, { keepReference = false, noSample = false } = {}) {
   if (!file) return;
   if (state.busy) { const t = `Still working. Finish or cancel the current job before opening ${baseName(file)}.`; log(t, true); showNotice('info', t); return; }
   endTour(true);                                                   // a file arriving (right-click menu, drop) ends a running tour
@@ -534,7 +556,7 @@ async function openFile(file, { keepReference = false } = {}) {
   setBusy(true);
   const t0 = Date.now();
   try {
-    state.report = await vr.analyze(file, state.reference);
+    state.report = await vr.analyze(file, state.reference, noSample && !state.reference);
     const besideOriginal = state.report.output;
     state.report.output = await vr.adjustOutput(besideOriginal);
     // the usual folder is missing when the copy did not land in it (it may also be the original's own folder: that is fine)
@@ -580,7 +602,7 @@ async function runRepair() {
   setPhase('repair');
   let res;
   try {
-    res = await vr.repair(state.output, $('optTrim').checked, mode(), $('optKeep').checked);
+    res = await vr.repair(state.output, $('optTrim').checked, mode(), $('optKeep').checked, $('speedRow').classList.contains('hidden') ? undefined : +$('optFps').value);
     finishPhase('repair');
   } catch (e) {
     const cancelled = isCancel(e);
@@ -759,7 +781,7 @@ document.addEventListener('focusout', hideTip);
 document.addEventListener('mousedown', hideTip);
 document.addEventListener('scroll', hideTip, true);
 // screen readers get the same explanation on the control itself
-document.querySelectorAll('[data-tip]').forEach(el => { const c = el.matches('input, button') ? el : el.querySelector('input, button'); if (c) c.setAttribute('aria-description', el.dataset.tip); });
+document.querySelectorAll('[data-tip]').forEach(el => { const c = el.matches('input, button, select') ? el : el.querySelector('input, button, select'); if (c) c.setAttribute('aria-description', el.dataset.tip); });
 
 // ------------------------------------------------------------- wiring
 renderSteps(); drawMap();

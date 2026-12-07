@@ -330,6 +330,56 @@ test('T9: a save folder that is not there gives a clear message and leaves nothi
   assert(!leftovers(path.dirname(f)).length && !finals(path.dirname(f)).length, 'files left');
 });
 
+// ---------------------------------------------------------------- N: rebuild without a sample clip (3.3.0)
+test('N1: a recording with no index at all offers the try without a sample clip', async () => {
+  const rep = await R.analyze(fx.fresh('mp4-noindex'), {});
+  assert(rep.plan === 'needs-reference' && rep.canTryWithoutSample && !rep.canRepair, `plan ${rep.plan}, canTry ${rep.canTryWithoutSample}`);
+});
+test('N2: without a sample clip the picture is rebuilt, plays at the chosen speed and checks clean', async () => {
+  const f = fx.fresh('mp4-noindex');
+  const rep = await R.analyze(f, { noSample: true });
+  assert(rep.plan === 'mp4-noref' && rep.canRepair && rep.noSample && rep.nr.pictureOnly && rep.nr.fpsGuessed, 'plan ' + rep.plan);
+  assert(rep.nr.frames > 2600 && rep.sampleErrors === 0, `${rep.nr.frames} frames, ${rep.sampleErrors} decode errors in the sample`);
+  const res = await R.repair(rep, { fps: 25 });
+  assert(Math.abs(res.durationMs - rep.nr.frames / 25 * 1000) < 100, `length ${res.durationMs} ms for ${rep.nr.frames} frames at 25 fps`);
+  const v = await R.verify(res.output, {});
+  assert(v.ok, 'verify not ok');
+});
+test('N3: the frame rate written in the file name is used when there is no sound to measure it', async () => {
+  const rep = await R.analyze(fx.fresh('mp4-noindex', null, 'Drone 25fps.mp4'), { noSample: true });
+  assert(rep.plan === 'mp4-noref' && rep.nr.fps.fps === 25, 'fps ' + (rep.nr && rep.nr.fps.fps));
+});
+for (const name of fx.CAMERA) {
+  test(`N4: every frame of a camera recording is found exactly without its index (${name})`, async () => {
+    const { full, cut } = fx.freshCameraCut(name);
+    const truth = new Map(require('child_process').execFileSync('ffprobe', ['-v', 'error', '-select_streams', 'v', '-show_entries', 'packet=pos,size', '-of', 'csv=p=0', full], { maxBuffer: 1 << 28 })
+      .toString().trim().split(/\r?\n/).map(l => l.split(',').map(Number)).map(([size, pos]) => [pos, size]));
+    const mp4 = require(path.join(APP, 'engine', 'mp4')), nr = require(path.join(APP, 'engine', 'mp4noref'));
+    const r = new E.FileReader(cut); let md; try { md = mp4.topLevel(r).find(b => b.type === 'mdat'); } finally { r.close(); }
+    const w = await nr.mapVideoOnly(cut, { start: md.dataStart, end: md.end }, nr.genericVc(/hevc/.test(name) ? 'hevc' : 'h264'), () => false, {});
+    const exact = w.video.filter(a => truth.get(a.pos) === a.size).length;
+    assert(exact === truth.size && w.video.length === truth.size, `${truth.size} frames, found ${w.video.length}, ${exact} exactly`);
+  });
+}
+test('N5: a camera recording with sound in 1080p50 is rebuilt without a sample clip with no decode errors', async () => {
+  const { cut } = fx.freshCameraCut('h264-pcm-1080p50');
+  const rep = await R.analyze(cut, { noSample: true });
+  assert(rep.plan === 'mp4-noref' && rep.nr.frames === 1000 && rep.sampleErrors === 0, `plan ${rep.plan}, ${rep.nr && rep.nr.frames} frames, ${rep.sampleErrors} errors`);
+  const res = await R.repair(rep, { fps: 50 });
+  const pr = await ff.run(['-v', 'error', '-i', res.output, '-f', 'null', '-'], { timeoutMs: 300000 });
+  assert(!pr.stderr.trim() && Math.abs(res.durationMs - 20000) < 50, `decode errors: ${pr.stderr.split('\n')[0]}; length ${res.durationMs} ms`);
+});
+
+test('N6: the reference count found without a sample clip holds for the whole recording, not just its first frames', async () => {
+  const { cut } = fx.freshCameraCut('h264-pcm-720p50-grain');
+  const rep = await R.analyze(cut, { noSample: true });
+  assert(rep.plan === 'mp4-noref' && rep.nr.frames === 600, `plan ${rep.plan}, ${rep.nr && rep.nr.frames} frames`);
+  const res = await R.repair(rep, { fps: 50 });
+  const pr = await ff.run(['-v', 'error', '-i', res.output, '-f', 'null', '-'], { timeoutMs: 300000 });
+  const errs = pr.stderr.split(/\r?\n/).filter(Boolean);
+  assert(!errs.length, `${errs.length} decode error lines, first: ${errs[0]}`);
+});
+
 // ---------------------------------------------------------------- runner
 (async () => {
   const filter = process.argv[2];

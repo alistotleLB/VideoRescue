@@ -160,6 +160,26 @@ check('needs-sample-clip', async t => {
   await a.shot('08-needs-sample-clip');
 });
 
+check('try-without-sample', async t => {
+  const a = await launch(); t.app = a;
+  await a.open(fx.fresh('mp4-noindex', null, 'Drone flight over the coast.mp4'));
+  t.ok(await a.ev(visible('#sumTry')), '"Try without a sample clip" is offered next to the sample clip');
+  await a.ev(`document.getElementById('sumTry').click()`);
+  await sleep(300); await a.waitFor('!state.busy', 120000, 'the picture-only check to finish'); await sleep(400);
+  const text = await a.text();
+  t.ok(/without sound/.test(text) && /No sound in the repaired copy/.test(text), 'the verdict says plainly that there is no sound');
+  t.ok(/picture only/.test(await a.ev(`document.getElementById('fileBadges').innerText`)), 'label says "picture only"');
+  t.ok(await a.ev(visible('#speedRow')) && await a.ev(`document.getElementById('optFps').value`) === '23.976', 'playback speed is shown, starting at the guess');
+  t.ok(!(await a.ev(`document.getElementById('mainBtn').disabled`)), 'Repair video can be pressed');
+  t.ok(!JARGON.test(text), 'no technical words: ' + (JARGON.exec(text) || [''])[0]);
+  await a.shot('08b-picture-only');
+  await a.ev(`document.getElementById('optFps').value = '25'`);
+  await a.repair();
+  t.ok(await a.ev('state.done && !!state.lastOutput'), 'the picture-only copy is written');
+  t.ok(!(await a.ev(visible('#speedRow'))), 'the speed choice goes away with the other options after the repair');
+  await a.shot('08c-picture-only-repaired');
+});
+
 check('cannot-repair', async t => {
   const a = await launch(); t.app = a;
   await a.open(fx.fresh('junk', null, 'Holiday clip.mkv'));

@@ -6,13 +6,15 @@ Read this before doing anything. Claude updates it at the end of every session.
 A Windows desktop app that repairs damaged or unfinished video files (MKV rebuild, lost-index MP4/MOV, salvage of other containers) without touching the original unless asked.
 
 ## Current state            (rewritten every session, 15 lines max)
-Works:   3.2.1 RELEASED 2026-12-04 (https://github.com/alistotleLB/VideoRescue/releases/tag/v3.2.1, commit 9f222b3): fixes from the technical audit (7 findings + small ones), see Log. Branded installer that updates itself, portable exe, README.
-         Checked on the 3.2.1 build, all quietly: engine 36/36, interface 25/25 on the built app, portable exe 9/9, install + self-update 14/14 (an installed 0.0.1 test copy updated itself to 3.2.1).
-Broken:  nothing known.
-Not done: code signing (Windows shows "Windows protected your PC"); the time-based "repair strip" redesign; older feature list (batch queue, full-file check, video-only MP4 rebuild, report export, Electron upgrade from 38).
-Next:    Watch the first real update from GitHub (3.2.0 -> 3.2.1) on an installed 3.2.0 copy: checklist C3 step 7. Start the next piece in a fresh session.
-Not yet tried by Ali: everything in 3.1.1, 3.2.0 and 3.2.1, the installer, the portable exe, updating.
-Waiting on Ali: checklist C3 (now including the 3.2.0 -> 3.2.1 update); whether he wants the redesign.
+Works:   3.3.0 BUILT, NOT COMMITTED (2026-12-06): "Try without a sample clip" for camera/phone/drone MP4/MOV files whose index was never written: picture only, playback speed chosen in Recovery options. LICENSE is now VideoRescue's own MIT licence in Ali's name.
+         Checked on the 3.3.0 build, quietly: engine 44/44 (8 new N tests), interface 26/26 on the built app. Camera-style test files rebuilt frame-exact with 0 decode errors.
+         3.2.1 is the latest release on GitHub.
+         2026-12-07: the frame search behind it is 4.7-46x faster (same frames found); a 4 GB file should now be limited by the disk, plus ~4 s fixed (not yet timed on a real 4 GB file).
+Broken:  nothing known (2026-12-07: too few reference frames without a sample clip, fixed; 4.2 GB test now 5/5 and 0 decode errors). Limits: no sound without a sample clip; speed is a guess unless the user picks it; tested only on generated footage (no real camera file yet).
+Not done: commit, release 3.3.0 (+ claude.ai page if any); code signing; recover sound without a sample clip (PCM / AAC, next step); built-in camera profiles; dashcam hidden index (MIT code in PsyChonek/video-repair).
+Next:    Ali tries C4 with a real broken camera file, then commit and release 3.3.0.
+Not yet tried by Ali: everything in 3.1.1 to 3.3.0, the installer, the portable exe, updating.
+Waiting on Ali: checklist C3 and C4; go-ahead to commit and release 3.3.0.
 
 ## Ali's goals              (his exact words, dated; never reworded)
 "Please go over this project, and asess it from the grounds up. 1- predict any potential problems 2- propose enhancements, features. 3- Propose debugs." - Ali, 2026-11-22
@@ -23,6 +25,10 @@ Waiting on Ali: checklist C3 (now including the 3.2.0 -> 3.2.1 update); whether 
 Claude's reading (2026-12-02): a build that makes the installer and the portable exe, self-updating, the branded installer, a public GitHub repository with the README; publishing the first release is asked separately (asked the same day: "Publish now").
 Claude's reading (2026-12-02): "apply all" = all 22 numbered findings of UI-AUDIT.md, within the current look. The optional redesign (audit section 5) was not a finding and was not started.
 Claude's reading (2026-11-22): fix every bug in sections A (A1–A12 + smaller ones) and the interface problems in section D; features (C) and the redesign direction are proposals, not fixes.
+
+"Sometimes the app asks for a sample video to fix a video. otherwise it wont repair it. Is there a way to attempt fixing such videos without using a reference video? Any solutions for this problem?" - Ali, 2026-12-06
+"yeah fix it .. and lets turn on the "try without a sample clip" feature" - Ali, 2026-12-06
+Claude's reading (2026-12-06): "fix it" = replace the LICENSE file (it was Electron's, not VideoRescue's); the feature = option 1 of Claude's proposal (a "Try without a sample clip" button, picture only, frame rate under Recovery options). Option 2 (remember sample clips) was proposed together but not asked for, so not built.
 
 ## What matters most
 Never lose or damage the user's original video. (Claude's reading — to confirm with Ali.)
@@ -63,6 +69,12 @@ Out: the old 3.1.0 installer (its script was never in this folder; replaced by t
 - (3.2.0, Ali 2026-12-02) Space needed for a new copy = the data still in the file (size minus the missing amount) + 5%, plus the usual 256 MB margin; the camera-rebuild plan is unchanged. Why: a 28 GB file with most of it missing repaired to 700 MB but was refused on a drive with 15 GB free. If the estimate ever runs short, the write stops, the partial copy is deleted and the page says the drive ran out of space.
 - (3.2.0, Ali 2026-12-02) Side-panel explanations are hover/focus tips (`data-tip`, small "i" mark); the reason an option is unavailable stays visible. Sample clip and Technical log live under Advanced, which opens by itself when a sample clip is needed. Settings keeps its explanations and the earlier teal two-way button.
 - (3.2.0, Ali 2026-12-02) The right panel follows Ali's mockup (docs/ui-audit/panel-mockup.webp): title "Repair settings", status with a coloured dot, 16 px headings, inset dividers, the two repair modes as one joined box, "Output file" with a shortened folder beside "Change…", "Recovery options", Advanced, and the main button pinned to the bottom. Kept from before, on purpose: the words "holes" and "graphics card" (the mockup says "gaps" and "GPU"), the "i" on Sample clip, Advanced closed by default. After a repair the buttons move up under the status, next to the result.
+
+- (3.3.0, 2026-12-06) Without a sample clip the rebuild is picture only, offered as a button, never automatic. Why: what Ali agreed to; the normal check stays as fast as before, and the person decides whether a soundless copy is worth having.
+- (3.3.0) The no-index walk has three guards against sound bytes posing as frames: a size limit that follows the frames seen, the stream's own signature learnt from its first 300 frames (checked before the costly deep scan), and the overlap rule only after learning. Why: each guard alone failed on one test file (56 MB fake frame; 33 fake starts in 1080p50 PCM; 423 fake frames inside 4K intra pictures). Details in ARCHITECTURE.md.
+- (3.3.0, 2026-12-07) Speed of the walk: a block search filters byte positions with a header table before any real check; the next frame is first tried where a repeating sound gap (seen at least twice) puts it; the deep check is cached per position and reads in growing pieces. Why: profiling showed one function call per byte and the deep check re-reading frames and fake megabyte "frames". Rejected for now: several cores, rewriting in a faster language (not needed after these).
+- (3.3.0) Frame rate without sound: the user's choice, else a number in the file name ("25fps"), else 23.976. Changing it at repair time only rescales the clock (no new check). Why: picture-only frames are numbered 0, 1, 2…
+- (3.3.0) New LICENSE: MIT, "Copyright (c) 2026 Ali Chehade Farhat", plus one line naming FFmpeg (LGPL) and Electron (MIT), whose licence texts ship in the build (checked in release/win-unpacked).
 
 ## Design direction
 Current look kept (no redesign agreed): dark neutral surfaces with a light twin that follows Windows; teal only for actions and selection, green/amber/red only for status; Segoe UI Variable (system font, Windows-only app) with Cascadia Mono for paths; sizes 12/13/14/16/20, weights 400/600, one 8 px radius; only the verdict/result is boxed. Signature element: the damage strip (grey band, red striped holes) and the row of checked pictures after repair. Live response: pointing at a hole says where it is; progress block with time left while working.
@@ -108,7 +120,7 @@ Storage: test files in %TEMP%\videorescue-tests and the session scratchpad.
 | Real app: analyse + repair holes.mkv | VR_AUTOTEST | 8 check points incl. 3 after holes, all pass, no .partial left | Claude | PASS (2026-11-22) |
 | Real app: in-place, reopen | VR_AUTOTEST VR_MODE=inplace, then VR_STOP_AFTER_ANALYZE | Undo offered, 2nd in-place disabled | Claude | PASS (2026-11-22) |
 | Real app run leaves right-click menu alone | registry before/after | unchanged | Claude | PASS (2026-11-22) |
-| Unfinished MP4, index fully lost | cli.js on test file | rebuild without sample | Claude | FAIL — still asks for a sample (feature C5, not done) |
+| Unfinished MP4, index fully lost | cli.js on test file | rebuild without sample | Claude | PASS on request (3.3.0, "Try without a sample clip"): picture only — tests N1-N5 |
 | MP4 hole remux decode errors | full decode | 0 | Claude | not re-run; remux keeps corrupt AAC frames (known, unchanged) |
 | UI checks (23: states, wording, cancel, keyboard, sizes, scaling, tour, What's new, About, light/dark contrast, close question) | node tests/ui.js | 21/21 pass, no test window in front | Claude | PASS 23/23 (2026-12-02) |
 | Automatic suite after 3.2.0 | node tests/run.js | 27/27 pass | Claude | PASS 27/27 (2026-12-02, again on the packaged build) |
@@ -118,11 +130,17 @@ Storage: test files in %TEMP%\videorescue-tests and the session scratchpad.
 | A real installed copy updates from GitHub | Ali: checklist C3 (needs a second release) | offers the new version, installs, shows What's new | Claude | not run — only possible once 3.2.1 or later exists |
 | Technical audit fixes (T1-T9: 45-min lost-index MP4, ffmpeg write failures, disk full, in-place cut between blocks, damaged time scale, Undo when already original, missing save folder) | node tests/run.js T | all pass | Claude | PASS 9/9 (2026-12-04) |
 | Automatic suite after 3.2.1 | npm test | 36/36 engine, 25/25 UI on the built app | Claude | PASS (2026-12-04) |
+| Rebuild without a sample clip (N1-N5: offer, picture-only rebuild + chosen speed + verify, speed from file name, frame-exact walk on 4 camera-style files, 1080p50 PCM end to end) | node tests/run.js N | all pass | Claude | PASS (2026-12-06) |
+| Automatic suite after 3.3.0 | npm test | 44/44 engine, 26/26 UI on the built app | Claude | PASS (2026-12-06) |
+| Reference count holds for the whole recording without a sample clip (N6, grainy 720p50 fixture) | node tests/run.js N6 | 0 decode errors | Claude | FAIL before the fix (14 error lines), PASS after (2026-12-07) |
+| 4.2 GB 1080p50 camera-style file, no sample clip | scratchpad time-run.js (not in the suite: too big) | verify 5/5, full decode 0 errors | Claude | PASS 2026-12-07 (18.1 s total) |
+| Automatic suite after the speed and reference fixes | npm test | 46/46 engine, 26/26 UI on the built app | Claude | PASS (2026-12-07) |
 | Ali: checklist C1 | below | all OK | Ali | not run (superseded by C2) |
 | Ali: checklist C2 | below | all OK | Ali | not run |
 
 ### Known failures
-- Unfinished MP4 with the whole index lost asks for a sample video (since 2026-11-22). Needs feature C5.
+- (fixed 2026-12-07, test N6) Try without a sample clip, 4.2 GB 1080p50 x264 test recording (noise, 100 Mbit/s, ref list reordering): repaired copy 0/5 verify points clean, target 5/5, since 2026-12-07. Cause: the reference-frame count is taken from a 72-frame decode trial at the start; it chose 1, the stream needs 4 ("reference picture missing during reorder" every ~50 frames, none in the first 72). All other settings matched the original. The 20 s test files did not show it.
+- (fixed 2026-12-06, 3.3.0) Unfinished MP4 with the whole index lost asked for a sample video. It still does by default; "Try without a sample clip" now rebuilds the picture.
 
 ### Target changes          (old target stays written here)
 - (none)
@@ -152,6 +170,13 @@ Storage: test files in %TEMP%\videorescue-tests and the session scratchpad.
   6. Run VideoRescue-Portable.exe from the Desktop (it takes some seconds to open): About says this portable copy doesn't update itself.
   7. Later, when a newer version is released: the installed app shows "Update ready" at the top; "See what's new" lists the changes; "Restart to update" reopens the new version, which shows "What's new" once.
   Result: pending.
+- C4 (2026-12-06): build 3.3.0, `release\win-unpacked\VideoRescue.exe` (not installed). Use a COPY of a camera, phone or drone recording that won't open (one that asks for a sample clip).
+  1. Open it: the yellow box offers "Choose a sample clip…" and "Try without a sample clip".
+  2. Press "Try without a sample clip": after the check, the box says "The picture can be rebuilt — without sound", the label says "picture only".
+  3. Under Recovery options, set Playback speed to the frame rate your camera used (25, 30, 50…), then press Repair video.
+  4. Play the repaired copy: the picture plays at normal speed, with no sound, and without glitches.
+  5. Optional: choose a sample clip instead: the copy then has sound too.
+  Result: pending.
 
 ## Ali's notes               (every request/feedback, word for word)
 | Id | Date | Ali's words | Status |
@@ -171,6 +196,12 @@ Storage: test files in %TEMP%\videorescue-tests and the session scratchpad.
 | N-008 | 2026-12-04 | "run the technical-audit skill on this project. Use Astra for second opinions." | done 2026-12-04: 7 findings + small ones, report in chat |
 | N-009 | 2026-12-04 | "Fix all" | done 2026-12-04 (3.2.1, commit 9f222b3) — guessed: "all" = the 7 findings and the small cleanups list |
 | N-010 | 2026-12-04 | "Commit the working tree changes with a sensible message." then "Yes, publish" | done 2026-12-04: pushed, release v3.2.1 published with the tested files |
+| N-011 | 2026-12-06 | "Sometimes the app asks for a sample video to fix a video. otherwise it wont repair it. Is there a way to attempt fixing such videos without using a reference video? Any solutions for this problem?" then "are there any open source toold or libraries that can help with this issue ?" | answered in chat (4 options; open-source tools checked: djifix, untrunc, basinski, PsyChonek/video-repair, FFmpeg) |
+| N-012 | 2026-12-06 | "yeah fix it .. and lets turn on the "try without a sample clip" feature" | done 2026-12-06 (3.3.0, not committed) — guessed: "fix it" = the LICENSE file; only option 1 built |
+| N-013 | 2026-12-07 | "Is there a way to improve the speed? What are the options. Whether hardware or software speed improvements." | answered in chat (4 software options, hardware notes) |
+| N-014 | 2026-12-07 | "Yes, build 1 and 2" | done 2026-12-07 (in 3.3.0, not committed): plus a third fix found while measuring (deep check) |
+| N-015 | 2026-12-07 | "should we explore the multi threadded performance?" then "Yes, time it" | done 2026-12-07: timed a 4.2 GB file (see log); found the reference-frame bug |
+| N-016 | 2026-12-07 | "Yes, fix it" | done 2026-12-07 (in 3.3.0, not committed): reference count checked at up to 5 places in the sample |
 
 ### Approved and locked     (changing these needs Ali's yes)
 - (none)
@@ -185,15 +216,17 @@ Storage: test files in %TEMP%\videorescue-tests and the session scratchpad.
 - Two first-run test failures were test mistakes (bundled ffmpeg has no lavfi; fixture wiped the mdat marker) / rule: check a RED failure fails for the intended reason before writing the fix.
 
 - Long recordings broke a rebuild that every test passed / cause: `Math.max(...frames)` overflows past ~120,000 items and the test videos were 2 minutes long / rule: keep one long (45 min, tiny picture) fixture in the engine tests; never spread per-frame lists.
+- "Turn on" a dormant feature was estimated as small, but the switched-off code failed on the first test file (264 of 3,000 frames) / cause: the estimate came from reading the code, not running it / rule: before calling switched-off or untested code "mostly done", run it on one realistic test file.
+- A before/after timing script ran `git stash` and set aside the day's uncommitted engine changes (restored at once with `git stash pop`, checked) / cause: a loop meant to time the old code used git to swap files / rule: never use git stash, checkout or reset in measuring scripts; compare against a copy of the old file in the scratchpad.
 
 ## Handoff                   (replaced each session)
-STATE     3.2.1 is released (tag v3.2.1 = commit 9f222b3, pushed); release\ holds the same files the tests ran on. Nothing installed on this PC (the e2e test copy was removed).
-CHANGED   Engine: mp4.js + mp4noref.js (no Math.max spread; index sanity; writer always closed; ffmpeg exit code), ffmpeg.js (writeFailed/writeError), repair.js (remux exit code + unfinished-copy check, missing output folder), io.js (StagedWriter errors and close), mkv.js (cut between blocks in place, time scale check, Undo when already original), h264.js (debug line out). App: main.js (save folder fallback, settings .tmp swap + fallback load, no navigation), updater.js (no fake download when electron-updater is missing), renderer/app.js (save-folder notice). scripts/build.cjs (portable version + blockmap checks). tests: run.js T1-T9, fixtures.js (45-min fixture), ui.js save-folder-missing. Version 3.2.1, CHANGELOG, docs/RELEASE-NOTES-3.2.1.md, ARCHITECTURE.md rules, DEVELOPING.md. Repo: docs/history/, README.txt x2 deleted, _backup untracked.
-TESTS     engine 36/36; UI 25/25 on the built app; portable 9/9; install + update 14/14 (0.0.1 -> 3.2.1). Nothing came to the front.
-OPEN      Not seen by a machine: a real GitHub update 3.2.0 -> 3.2.1 (C3 step 7), uninstaller pages, SmartScreen. The no-sample MP4 route with partly surviving tables (mp4noref.js:546) was fixed by inspection; no long fixture for it.
-TRIED     Checking the blockmap by BLAKE2b checksum: Node can't make the 18-byte digest; the build checks its total size instead.
-FINDINGS  Electron's utility process does not crash on unhandled rejections (plain Node does), so the disk-full crash only hit the CLI. A killed ffmpeg MKV shows "Duration: N/A"; a finished one shows its length.
-NEXT      Ali runs C3 with a 3.2.0 install: it should offer 3.2.1, install it, then show What's new once. Then fresh session for the next piece.
+STATE     3.3.0 built in release\ and fully tested; NOT committed, NOT released. 3.2.1 is the latest GitHub release.
+CHANGED   2026-12-07 reference count: h264.js step 5b (more GOPs tested in parallel, smallest count clean everywhere); fixture h264-pcm-720p50-grain + test N6. 2026-12-07 speed: mp4noref.js (startsHere / nextStart block search / guessStart), mp4.js (nalSane: cache + growing reads; the sample-clip walk uses it too), io.js (HeaderReader.peek). Earlier: LICENSE (MIT, Ali). Engine: mp4noref.js (mapVideoOnly rewritten: size limit, learnt signature, overlap rule, cheap checks before the deep scan; detectCodecByWalk; frame rate option + setFrameRate), h264.js (noTimestamps mode: layoutWithoutTimestamps), repair.js (noSample / fps; canTryWithoutSample, triedWithoutSample, nr.pictureOnly), dispatch.js, preload.js, cli.js (--no-sample, --fps). Page: app.js (button, picture-only verdict, "picture only" label, Playback speed), index.html, styles.css (.speed). Tests: fixtures.js (4 camera-style files), run.js N1-N5, ui.js try-without-sample. Docs: README, CHANGELOG 3.3.0, ARCHITECTURE.md.
+TESTS     engine 44/44; UI 26/26 on the built app, nothing came to the front; right-click menu unchanged.
+OPEN      Real camera footage not tried (only generated test video). Walk now 180-620 MB/s on test files held in memory (was 7-40); a real first read is limited by the disk; not timed on a real 4 GB file. Fixed ~4 s per check for H.264 settings recovery (trial decodes; Buffer.concat copies ~1.5 s of it). An all-intra stream with POC type 0 would be read as type 2 (edge case, untested). A first frame over 4 MB after sound at the start of the file is not found (very high-bitrate intra only).
+TRIED     Choosing the codec by frame count (wrong codec finds more, fake, frames). The overlap rule during learning (learnt from fake frames in 4K intra). Frame count alone for the size limit (one 56 MB fake frame).
+FINDINGS  With the deep emulation scan first, a 54 MB 4K file took 120 s to walk (12 GB scanned); signature checks first: 1.8 s. 2026-12-07: the remaining time was the deep check re-reading frames and reading fake starts that claim up to 4 MB (3.8 GB read for a 20 MB file); now 20 MB. Timing script: scratchpad bench-walk.js (best of 3, frame-list hash compared).
+NEXT      Ali: C4 with a real camera file; then commit + release 3.3.0. After that, fresh session for "sound without a sample clip" (PCM first).
 ## Log                       (append only, dated, real numbers; always last)
 - 2026-11-22 project file created. Found: Electron 38.8.6, app 3.1.0, bundled FFmpeg n7.1 (LGPL slim), Node 24.21 on PATH, WinGet ffmpeg on PATH. No git, no build scripts in folder. Full assessment written; 9 tests run (4 pass, 5 fail as listed).
 - 2026-11-22 3.1.1: fixed A1–A12 + small issues + interface problems (flat health map, check points by time with after-hole points, empty-state panel, Advanced fold, collapsible log, output name/folder, focus outlines, reduced motion, text contrast 4.0→5.0:1+, codec names). Also found and fixed: verify check points shifted by the file's start time. Tests 4/26 → 26/26. Backup at _backup/app-3.1.0-original.
@@ -205,3 +238,7 @@ NEXT      Ali runs C3 with a 3.2.0 install: it should offer 3.2.1, install it, t
 - 2026-12-04 Technical audit (N-008), Astra second opinions on engine and app (24 claims, checked one by one). Reproduced: 45-min 60 fps lost-index MP4 analysed as ready then failed ("Maximum call stack size exceeded" at mp4.js:527; limit 120k-150k frames in Node and Electron); disk-full crash of the CLI writer (app's engine process catches it). Engine 27/27, UI 24/24 before changes.
 - 2026-12-04 3.2.1 (N-009 "Fix all"): all 7 findings + small cleanups. Astra review of the diff: 7 points, 5 fixed (time scale upper bound, close() error on Windows, I/O error from a failing source, settings fallback, save folder = original's folder). New tests T1-T9 + UI save-folder-missing. Engine 36/36, UI 25/25 built, portable 9/9, install + update 14/14. Not committed.
 - 2026-12-04 3.2.1 committed (9f222b3), pushed, and published with `npm run release -- --built`. Checked after publishing: 4 assets (installer 105,529,536 bytes, portable 97,363,847, both equal to the local files), releases/latest/download/latest.yml says 3.2.1 and its sha512 matches the local installer, both README download links answer 200 with the right sizes.
+- 2026-12-06 N-011/N-012. Researched no-sample repair (Codex for the open-source survey, repos checked with gh). LICENSE replaced (was Electron's). Built "Try without a sample clip" (3.3.0): first run of the dormant no-index code found 264 of 3,000 frames and could not rebuild the settings; fixed the walk (size limit, learnt signature, overlap rule), H.264 settings without timestamps, codec detection. Generated test files: clean 720p25 3,000/3,000 frames, 1080p50 PCM 1,000/1,000, 1080p25 24-bit PCM 500/500, HEVC+AAC phone 600/600, 4K intra 75/75, all 0 decode errors; walk 7.5-41 MB/s. Engine 44/44, UI 26/26 on the built 3.3.0, quiet. Not committed.
+- 2026-12-07 N-013/N-014. Sped up the frame walk behind "Try without a sample clip" (still 3.3.0, not committed). Fix 2: block search with a header table instead of one call per byte. Fix 1: next frame tried where the repeating sound gap says it is. Found by profiling: the deep check read each frame ~3 times and read fake megabyte-long "frames" in full; now cached per position and read in growing pieces, stopping at the first bad pattern (3.8 GB read for a 20 MB file -> 20 MB). Walk, best of 3, file in memory: 1080p50 PCM 5.69 -> 0.13 s (45x), 1080p25 24-bit PCM 2.67 -> 0.06 s (46x), HEVC+AAC phone 0.31 -> 0.07 s (4.7x), 4K intra 1.79 -> 0.30 s (6x); frame lists identical before and after on all four. Whole check of the cut 1080p50 file: 4.3 s, of which ~4 s is the fixed H.264 settings recovery (trial decodes), not the walk. Engine 44/44, UI 26/26 on the rebuilt 3.3.0, quiet.
+- 2026-12-07 N-015. Timed a 4.2 GB 1080p50 camera-style test file (5:30, 16,500 frames, PCM, index cut off; file in memory, 64 GB RAM, NVMe). Without a sample clip: total 20.4 s = zero scan 0.3, frame walk 6.6 (all 16,500 found), settings recovery 4.5, test decode 0.6, rebuild 6.4, verify 1.8; verify FAILED 0/5 (1 reference frame chosen, stream needs 4). With a sample clip: total 10.7 s = index from the sample 2.9, test decode 0.8, rebuild 4.9, verify 1.8; verify 5/5. Conclusion: multi-core work not worth it now (a few seconds at most); a real first read is limited by the drive.
+- 2026-12-07 N-016. Fixed the reference count without a sample clip: after the first-GOP trial, up to 4 more GOPs spread through the 600-frame sample (or the whole sample when keyframes are rare) are decoded side by side; the smallest count clean in all wins. New fixture h264-pcm-720p50-grain (12 s, reproduces it: 3 refs chosen, 0/5 verify) and test N6 (FAIL 14 error lines before, PASS after). 4.2 GB file: 2 refs chosen, verify 5/5, full decode of 16,500 frames 0 errors, 18.1 s total. Engine 46/46, UI 26/26 on the rebuilt 3.3.0, quiet. Not committed.

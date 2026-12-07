@@ -296,6 +296,75 @@ async function pool(items, n, fn) {
   return out;
 }
 
+/**
+ * Frame numbering layout for frames that have no timestamps (decode order only).
+ * frame_num counts reference pictures since the last IDR, so its width is checked directly.
+ * For POC type 0 the picture order counts of every complete GOP must be exactly 0, s, 2s, …
+ * (in some order), which also gives the display order and the reorder depth.
+ * Fills slices (for the header-syntax step) and fnPoc (candidates, most likely first).
+ */
+function layoutWithoutTimestamps(seq, slices, fnPoc) {
+  const win = seq.slice(0, 400);
+  const frames = [];
+  let refCount = 0, hasB = false;
+  for (const f of win) {
+    const idr = f.nals.some(n => nalType(n) === 5);
+    if (idr) refCount = 0;
+    const own = f.nals.filter(n => isSlice(nalType(n)));
+    if (!own.length) continue;
+    for (const n of own) {
+      slices.push({ n, expFn: refCount, di: 0 });
+      try { const r = new BitReader(unescapeRbsp(n, 1, 16)); r.ue(); if (r.ue() % 5 === 1) hasB = true; } catch (_) { /* judged below */ }
+    }
+    const ref = own.some(n => n[0] >> 5);
+    frames.push({ n: own[0], idr, ref, expFn: refCount });
+    if (ref) refCount++;
+  }
+  const fnOk = [];
+  for (let fnb = 4; fnb <= 16; fnb++) {
+    let ok = true;
+    for (const s of slices) {
+      try { const r = new BitReader(unescapeRbsp(s.n, 1, 16)); r.ue(); r.ue(); r.ue(); if (r.u(fnb) !== s.expFn % 2 ** fnb) { ok = false; break; } } catch (_) { ok = false; break; }
+    }
+    if (ok) fnOk.push(fnb);
+  }
+  for (const fnb of fnOk) {
+    for (let pocb = 4; pocb <= 16; pocb++) {
+      // picture order counts as a decoder derives them (POC type 0)
+      const pocs = []; let prevMsb = 0, prevLsb = 0, bad = false;
+      for (const f of frames) {
+        let lsb;
+        try { const r = new BitReader(unescapeRbsp(f.n, 1, 24)); r.ue(); r.ue(); r.ue(); r.u(fnb); if (f.idr) r.ue(); lsb = r.u(pocb); } catch (_) { bad = true; break; }
+        if (f.idr) { prevMsb = 0; prevLsb = 0; }
+        const max = 2 ** pocb; let msb = prevMsb;
+        if (lsb < prevLsb && prevLsb - lsb >= max / 2) msb += max; else if (lsb > prevLsb && lsb - prevLsb > max / 2) msb -= max;
+        if (f.ref) { prevMsb = msb; prevLsb = lsb; }
+        pocs.push(msb + lsb);
+      }
+      if (bad) continue;
+      for (const step of [2, 1]) {
+        let ok = true, reorder = 0, complete = 0;
+        for (let g = 0; g < frames.length && ok;) {
+          let e = g + 1; while (e < frames.length && !frames[e].idr) e++;
+          const p = pocs.slice(g, e), n = p.length;
+          if (p[0] !== 0 || new Set(p).size !== n || p.some(v => v < 0 || v % step)) { ok = false; break; }
+          if (e < frames.length) {      // a whole GOP: its pictures are exactly 0, s, 2s, …
+            const sorted = p.slice().sort((x, y) => x - y);
+            if (sorted.some((v, i) => v !== i * step)) { ok = false; break; }
+            complete++;
+          } else if (Math.max(...p) >= (n + 32) * step) ok = false;   // cut-off last GOP: no wild values
+          for (let i = 0; i < n; i++) { let c = 0; for (let j = 0; j < i; j++) if (p[j] > p[i]) c++; reorder = Math.max(reorder, c); }
+          g = e;
+        }
+        // one picture per GOP (all-intra) proves nothing about the POC width
+        if (ok && frames.length > complete + 1) fnPoc.push({ fnb, pocType: 0, pocb, step, reorder });
+      }
+    }
+  }
+  if (!hasB) for (const fnb of fnOk) fnPoc.push({ fnb, pocType: 2, pocb: 0, step: 0, reorder: 0 });
+  return { hasB };
+}
+
 // ---------------------------------------------------------------- inference
 /**
  * @param {{pts:number,data:Buffer,key:boolean}[]} packets decode-order video packets
@@ -339,56 +408,64 @@ async function recoverH264(packets, o = {}) {
   }
   const idrIdx = seq.map((f, i) => (f.nals.some(n => nalType(n) === 5) ? i : -1)).filter(i => i >= 0);
 
-  // Frame duration & reorder depth from timestamps.
-  const sorted = seq.map(f => f.pts).sort((a, b) => a - b);
-  const diffs = []; for (let i = 1; i < sorted.length; i++) if (sorted[i] > sorted[i - 1]) diffs.push(sorted[i] - sorted[i - 1]);
-  diffs.sort((a, b) => a - b);
-  const durUnits = diffs.length ? diffs[Math.floor(diffs.length / 2)] : 40;
-  // timestamps are rounded to the timescale, so average over a long run for precision
-  const span = sorted[sorted.length - 1] - sorted[0];
-  // Average only the step between neighbouring timestamps (each is rounded to the timescale,
-  // so averaging many restores precision); steps that skip missing frames are ignored.
-  const steps = diffs.filter(d => d <= durUnits * 1.5);
-  const durPrecise = steps.length ? steps.reduce((a, d) => a + d, 0) / steps.length : durUnits;
-  const frameDurNs = durPrecise * tsNs;
-  const fps = fpsRational(frameDurNs);
-  const exactDurNs = 1e9 * fps[1] / fps[0];
-  let reorder = 0;
-  for (let i = 0; i < Math.min(seq.length, 300); i++) { let c = 0; for (let j = 0; j < i; j++) if (seq[j].pts > seq[i].pts) c++; reorder = Math.max(reorder, c); }
-  const hasB = reorder > 0;
-  log(`Frame rate ≈ ${(fps[0] / fps[1]).toFixed(3)} fps, reorder depth ${reorder}${hasB ? ' (B-frames present)' : ''}.`);
+  let fps, exactDurNs, reorder = 0, hasB;
+  const slices = [], fnPoc = [];
+  if (o.noTimestamps) {
+    // An MP4 whose index was never written: the frames are known only in decode order, with no
+    // timestamps. Frame numbering and display order are read from the slice headers themselves.
+    fps = fpsRational(1e9 / (o.fps || 24000 / 1001));
+    exactDurNs = 1e9 * fps[1] / fps[0];
+    ({ hasB } = layoutWithoutTimestamps(seq, slices, fnPoc));
+    log(`No timestamps: frame order read from the pictures themselves${hasB ? ' (B-frames present)' : ''}.`);
+  } else {
+    // Frame duration & reorder depth from timestamps.
+    const sorted = seq.map(f => f.pts).sort((a, b) => a - b);
+    const diffs = []; for (let i = 1; i < sorted.length; i++) if (sorted[i] > sorted[i - 1]) diffs.push(sorted[i] - sorted[i - 1]);
+    diffs.sort((a, b) => a - b);
+    const durUnits = diffs.length ? diffs[Math.floor(diffs.length / 2)] : 40;
+    // timestamps are rounded to the timescale, so average over a long run for precision
+    const span = sorted[sorted.length - 1] - sorted[0];
+    // Average only the step between neighbouring timestamps (each is rounded to the timescale,
+    // so averaging many restores precision); steps that skip missing frames are ignored.
+    const steps = diffs.filter(d => d <= durUnits * 1.5);
+    const durPrecise = steps.length ? steps.reduce((a, d) => a + d, 0) / steps.length : durUnits;
+    const frameDurNs = durPrecise * tsNs;
+    fps = fpsRational(frameDurNs);
+    exactDurNs = 1e9 * fps[1] / fps[0];
+    for (let i = 0; i < Math.min(seq.length, 300); i++) { let c = 0; for (let j = 0; j < i; j++) if (seq[j].pts > seq[i].pts) c++; reorder = Math.max(reorder, c); }
+    hasB = reorder > 0;
+    log(`Frame rate ≈ ${(fps[0] / fps[1]).toFixed(3)} fps, reorder depth ${reorder}${hasB ? ' (B-frames present)' : ''}.`);
 
-  // ---- 1. frame_num / POC field widths from timestamp consistency
-  const slices = [];
-  {
-    let refCount = 0, t0 = seq[0].pts;
-    for (const f of seq.slice(0, 400)) {
-      const isIdr = f.nals.some(n => nalType(n) === 5);
-      if (isIdr) { refCount = 0; t0 = f.pts; }
-      const di = Math.round((f.pts - t0) * tsNs / exactDurNs);
-      let ref = false;
-      for (const n of f.nals) if (isSlice(nalType(n))) { slices.push({ n, expFn: refCount, di }); if (n[0] >> 5) ref = true; }
-      if (ref) refCount++;
+    // ---- 1. frame_num / POC field widths from timestamp consistency
+    {
+      let refCount = 0, t0 = seq[0].pts;
+      for (const f of seq.slice(0, 400)) {
+        const isIdr = f.nals.some(n => nalType(n) === 5);
+        if (isIdr) { refCount = 0; t0 = f.pts; }
+        const di = Math.round((f.pts - t0) * tsNs / exactDurNs);
+        let ref = false;
+        for (const n of f.nals) if (isSlice(nalType(n))) { slices.push({ n, expFn: refCount, di }); if (n[0] >> 5) ref = true; }
+        if (ref) refCount++;
+      }
     }
-  }
-  const fnPoc = [];
-  for (const pocType of hasB ? [0] : [2, 0]) {
-    for (const step of pocType === 0 ? [2, 1] : [0]) {
-      for (let fnb = 4; fnb <= 16; fnb++) {
-        for (const pocb of pocType === 0 ? [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16] : [0]) {
-          let ok = true;
-          for (const s of slices) {
-            try {
-              const r = new BitReader(unescapeRbsp(s.n, 1, 16));
-              r.ue(); r.ue(); r.ue();
-              if (r.u(fnb) !== s.expFn % Math.pow(2, fnb)) { ok = false; break; }
-              if (pocType === 0) {
-                if (nalType(s.n) === 5) r.ue();
-                if (r.u(pocb) !== (step * s.di) % Math.pow(2, pocb)) { ok = false; break; }
-              }
-            } catch (_) { ok = false; break; }
+    for (const pocType of hasB ? [0] : [2, 0]) {
+      for (const step of pocType === 0 ? [2, 1] : [0]) {
+        for (let fnb = 4; fnb <= 16; fnb++) {
+          for (const pocb of pocType === 0 ? [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16] : [0]) {
+            let ok = true;
+            for (const s of slices) {
+              try {
+                const r = new BitReader(unescapeRbsp(s.n, 1, 16));
+                r.ue(); r.ue(); r.ue();
+                if (r.u(fnb) !== s.expFn % Math.pow(2, fnb)) { ok = false; break; }
+                if (pocType === 0) {
+                  if (nalType(s.n) === 5) r.ue();
+                  if (r.u(pocb) !== (step * s.di) % Math.pow(2, pocb)) { ok = false; break; }
+                }
+              } catch (_) { ok = false; break; }
+            }
+            if (ok) fnPoc.push({ fnb, pocType, pocb, step });
           }
-          if (ok) fnPoc.push({ fnb, pocType, pocb, step });
         }
       }
     }
@@ -414,6 +491,7 @@ async function recoverH264(packets, o = {}) {
     if (combos.length) { fp = cand; break; }
   }
   if (!combos.length) throw new Error('No consistent slice-header hypothesis found');
+  if (fp.reorder != null) reorder = fp.reorder;
   log(`Slice headers: frame_num ${fp.fnb} bits, POC type ${fp.pocType}${fp.pocType === 0 ? `, POC lsb ${fp.pocb} bits` : ''}.`);
   // Collapse: options that differ only in values the stream never relies on.
   const pick = combos[0];
@@ -514,6 +592,31 @@ async function recoverH264(packets, o = {}) {
   }
   if (!chosen) { chosen = { ...base, ...geo, refs: 16 }; log('Warning: no hypothesis decoded a full GOP cleanly — output may show artifacts.'); }
   log(`GOP sample (${gop.length} frames) decodes cleanly with ${chosen.refs} reference frames.`);
+
+  // ---- 5b. the reference count must hold across the whole sample, not just one GOP: an encoder may
+  // reach further back only now and then (reordered reference lists, B-pyramids, grainy pictures).
+  // Up to four more GOPs spread through the sample are decoded side by side; if any fails, the
+  // smallest count that decodes all of them cleanly wins (more references never break a stream).
+  if (gopResult && chosen.refs < 16) {
+    const others = idrIdx.filter(i => i !== gopStart);
+    const starts = others.length <= 4 ? others : [1, 2, 3, 4].map(k => others[Math.round((k * (others.length - 1)) / 4)]);
+    // too few keyframes in the sample (long GOPs): decode the whole sample from the first GOP instead
+    const pieces = starts.length >= 2 ? [...new Set(starts)].map(i => seq.slice(i, i + 72)) : [seq.slice(gopStart, gopStart + 600)];
+    const cleanAt = async refsList => {
+      const pairs = refsList.flatMap(refs => pieces.map(p => ({ refs, p })));
+      const rs = await pool(pairs, CONC, ({ refs, p }) => decodeTest({ ...chosen, refs }, p));
+      return refsList.map(refs => pairs.every((x, i) => x.refs !== refs || rs[i].clean));
+    };
+    if (!(await cleanAt([chosen.refs]))[0]) {
+      let found = 0;
+      for (let r = chosen.refs + 1; r <= 16 && !found; r += CONC) {
+        const batch = Array.from({ length: Math.min(CONC, 17 - r) }, (_, i) => r + i);
+        const ok = await cleanAt(batch); const k = ok.indexOf(true); if (k >= 0) found = batch[k];
+      }
+      if (found) { log(`  ${chosen.refs} reference frame(s) fail later in the sample; ${found} decode all ${pieces.length} test stretches cleanly.`); chosen.refs = found; }
+      else log(`  Later stretches of the sample do not decode cleanly with any reference count — output may show artifacts.`);
+    }
+  }
   progress(0.65);
 
   // ---- 6. chroma QP offset: minimise chroma blockiness on keyframes (loop filter off)

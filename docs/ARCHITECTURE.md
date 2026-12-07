@@ -20,7 +20,7 @@ Keep this file current in the same commit as the code. PROJECT.md says where the
 | `build/` | Installer look: `installer.nsh` (pages, colours, words), the icon and the artwork. |
 | `scripts/build.cjs`, `scripts/publish.cjs` | Build into `release/` and check the result; publish a GitHub release. |
 | `tools/` | `installer-art.*` (draws the installer pictures), `installer-check.ps1` (clicks through an installer on a hidden desktop), `readme-shots.cjs` (README screenshots). |
-| `tests/run.js` | 36 engine tests. |
+| `tests/run.js` | 46 engine tests (N1-N5: rebuild without a sample clip, on camera-style fixtures from `tests/fixtures.js`). |
 | `tests/ui.js` | UI checks against the real app, run quietly. `--built` uses `release/win-unpacked`. |
 
 The app code is plain JavaScript in `resources/app`; there is no bundler. `npm run dist` packs it (as `app.asar`) with Electron 38 and the bundled FFmpeg into `release/`: the installer, the portable exe and `win-unpacked`. How to build, test and release: [DEVELOPING.md](DEVELOPING.md).
@@ -56,6 +56,12 @@ The app code is plain JavaScript in `resources/app`; there is no bundler. `npm r
 - **Settings file:** only add fields. Unknown fields from a newer version are kept. `saveSettings()` writes `settings.json.tmp` and swaps it in, so a crash never leaves half a file.
 - **The save folder may be gone** (an unplugged drive): `adjust-output` then keeps the copy next to the original and the page says so; `repair()` refuses an output folder that doesn't exist with its own sentence, never "can't find this file".
 - **The window only shows the app's page:** `will-navigate` and new windows are refused in `createWindow()`, because any page in that window would get `window.vr`.
+- **Rebuild without a sample clip (3.3.0).** A camera MP4/MOV whose index was never written asks for a sample clip (`plan: 'needs-reference'`, `canTryWithoutSample`). "Try without a sample clip" re-analyses with `noSample: true`; `mp4noref.analyze` then runs with `requireTables: false` and walks the media data by NAL structure (`mapVideoOnly`). The result is `plan: 'mp4-noref'` with `noSample` and `nr.pictureOnly`: picture only, frame rate guessed (file name, else 23.976) unless the user picks one (`repair(..., { fps })` → `setFrameRate`, which only rescales the clock because the frames are numbered 0, 1, 2…). Things that break when missed:
+  - The walk steps over sound, and sound (or the inside of a picture) can pass for a frame start. Its three guards must stay: the NAL size limit that follows the frames seen (4 MB, or 3× the biggest frame), the stream signature learnt from the first 300 frames (NAL headers, slice headers, picture types, PPS), applied with cheap header reads *before* the deep emulation-byte scan, and the overlap rule (`pickStart`), which runs only once the signature is known. Tests N4 reproduce each case that went wrong.
+  - The reference-frame count is tried on the first GOP, then confirmed on up to four more GOPs spread through the 600-frame sample (`5b` in `h264.js`, decoded in parallel): a stream may reach further back only now and then, and a count found on one GOP alone gave a broken copy (test N6).
+  - H.264 settings recovery needs timestamps in the normal path; without them (`noTimestamps`) frame numbering and display order come from the slice headers (`layoutWithoutTimestamps` in `h264.js`).
+  - Speed (2026-12-07): `nextStart` reads growing blocks and filters every byte position with a table of allowed NAL headers (`headOk`) and the length's top byte before calling the full check (`startsHere`); `guessStart` first tries where a sound gap seen at least twice puts the next frame. The deep check (`nalSane` in `mp4.js`) is cached per position when the reader carries `hr.sane`, and reads in growing pieces (overlapping by 2 bytes) so a fake start claiming megabytes fails after a few kilobytes. Keep the guess limited to repeating gaps and keep the full check on every guessed position: both stop a guess from skipping a real frame.
+  - Codec detection without an index (`detectCodecByWalk`) prefers the reading that starts on a keyframe and accounts for the most data; counting frames picks the wrong codec, because the wrong one finds many short fake frames.
 
 ## Testing quietly
 

@@ -349,14 +349,27 @@ function makeVideoCodec(entry) {
  * Returns {aus:[{pos,size,types,firstSlicePos}], end} or null if pos isn't video.
  */
 const EP = [Buffer.from([0, 0, 0]), Buffer.from([0, 0, 1]), Buffer.from([0, 0, 2])];
-/** NAL units never contain 00 00 00/01/02 (emulation prevention) and never end in a zero byte. */
+/**
+ * NAL units never contain 00 00 00/01/02 (emulation prevention) and never end in a zero byte.
+ * A reader may carry a cache (hr.sane, a Map) so a walk that checks the same frame several times
+ * scans its bytes once.
+ */
 function nalSane(hr, pos, len, deep) {
   if (hr.get(pos + len - 1, 1)[0] === 0) return false;
   if (!deep) return true;
+  const seen = hr.sane ? hr.sane.get(pos) : undefined;
+  if (seen !== undefined) return seen;
+  // read in growing pieces and stop at the first impossible pattern: a fake start that claims megabytes
+  // usually fails within its first few kilobytes. Pieces overlap by 2 bytes so no pattern is missed.
   const n = Math.min(len, 4 << 20);
-  const b = len <= hr.block ? hr.get(pos, n) : Buffer.from(hr.get(pos, n));
-  for (const pat of EP) if (b.indexOf(pat) >= 0) return false;
-  return true;
+  let ok = true;
+  for (let off = 0, step = 16 << 10; off < n && ok; off += step, step = Math.min(step * 4, 4 << 20)) {
+    const s = off ? off - 2 : 0, m = Math.min(off + step, n) - s;
+    const b = m <= hr.block ? hr.get(pos + s, m) : hr.peek(pos + s, m);
+    for (const pat of EP) if (b.indexOf(pat) >= 0) { ok = false; break; }
+  }
+  if (hr.sane) { if (hr.sane.size >= 8192) hr.sane.clear(); hr.sane.set(pos, ok); }
+  return ok;
 }
 
 function readVideoRun(hr, pos, end, vc, maxNal, maxAus = Infinity, deepAus = 0) {
