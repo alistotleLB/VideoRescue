@@ -22,7 +22,7 @@ npm test             # 36 engine tests, then the interface checks on the freshly
 - One interface check: `node tests/ui.js --built --only cancel`. Without `--built` the checks run on a loose copy of the app next to `tests/` (an Electron folder with `resources/app` inside), which is quicker while editing.
 - Screenshots of every state: `node tests/ui.js --built --shots <folder>`.
 
-### Testing quietly
+### How the interface checks run
 
 The interface checks start the real app, but nothing appears on screen: with `VR_AUTOTEST` set, a development copy makes its window see-through, click-through and unfocusable, shows it without focus, and sends no notification. A copy counts as a development copy only when it runs from source or has `tests/ui.js` next to its exe; the test run puts that marker into `release/win-unpacked` and removes it at the end, so an installed app can never be switched into this mode. The run ends by confirming that no test window ever came to the front. Each check uses a throw-away profile, so your own settings and right-click menu are untouched.
 
