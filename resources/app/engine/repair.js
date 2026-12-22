@@ -579,8 +579,9 @@ function undo(file, report) {
 
 /**
  * Decode-test the output at several points (in parallel) and grab a thumbnail at each in the same pass.
- * `extraTimes` (seconds) adds check points, e.g. right after each repaired hole.
+ * `extraTimes` (seconds) adds check points, e.g. right after each repaired hole; of a long list, MAX_EXTRA spread evenly.
  */
+const MAX_EXTRA = 19;            // with the 5 fixed points: 24, three rows on the page
 async function verify(file, { emit = () => {}, durationMs, gpu = false, signal, extraTimes = [] } = {}) {
   if (signal && signal.aborted) throw ff.cancelled();
   emit({ type: 'phase', name: 'verify', label: 'Verifying the repaired file' });
@@ -595,7 +596,11 @@ async function verify(file, { emit = () => {}, durationMs, gpu = false, signal, 
   // the last point leaves room for a few frames: seeking into the final second can return no picture at all
   const base = [0.02, 0.25, 0.5, 0.75, 0.97].map(f => start + (end - start) * f).map(t => Math.min(t, Math.max(start, end - 3)));
   const points = base.slice();
-  for (const t of extraTimes) if (t > start && t < end - 0.5 && !points.some(p => Math.abs(p - t) < 3)) points.push(t);
+  const extra = [];
+  for (const t of extraTimes) if (t > start && t < end - 0.5 && !points.some(p => Math.abs(p - t) < 3) && !extra.some(p => Math.abs(p - t) < 3)) extra.push(t);
+  extra.sort((a, b) => a - b);
+  const few = Math.min(MAX_EXTRA, extra.length);
+  for (let i = 0; i < few; i++) points.push(extra[few < 2 ? 0 : Math.round(i * (extra.length - 1) / (few - 1))]);
   points.sort((a, b) => a - b);
   let done = 0;
   const conc = Math.max(2, Math.min(5, os.cpus().length - 1));

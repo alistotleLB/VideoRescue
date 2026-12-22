@@ -3,6 +3,7 @@
 
 const fs = require('fs');
 const crypto = require('crypto');
+const { makeGapTest, gapAfter } = require('./scan');
 const E = require('./ebml');
 const { HeaderReader, StagedWriter } = require('./io');
 const { ID } = E;
@@ -190,9 +191,9 @@ function findCluster(reader, from, { gaps = [], knownTracks, minTc = -Infinity, 
   const stop = Math.min(reader.size, limit);
   let win = 256 * 1024;                       // grow the search window: the next cluster is usually close
   while (pos < stop) {
-    const g = gaps.find(x => pos >= x.start && pos < x.end);
-    if (g) { pos = g.end; win = 256 * 1024; continue; }
-    const nextGap = gaps.reduce((m, x) => (x.start > pos && x.start < m ? x.start : m), Infinity);
+    const g = gapAfter(gaps, pos);
+    if (g && g.start <= pos) { pos = g.end; win = 256 * 1024; continue; }
+    const nextGap = g ? g.start : Infinity;
     const winLen = Math.max(4, Math.min(win, stop - pos, nextGap + 3 - pos));
     const w = Buffer.from(reader.get(pos, winLen));
     let k = w.indexOf(E.CLUSTER_MAGIC);
@@ -320,7 +321,7 @@ function sampleTracks(reader, firstPos, { gaps = [], hr, maxPos = Infinity, limi
   const runLen = t => Math.max(t.best.length, t.seg.length);
   const satisfied = t => (t.blockGroups > t.simpleBlocks && t.packets.length >= 30) || (t.packets.length >= limit && (t.allKey || runLen(t) >= minRun));
   const done = () => tracks.size > 0 && [...tracks.values()].every(satisfied) && lastTc - firstTc >= minSpan;
-  const inGap = (a, b) => gaps.some(g => a < g.end && b > g.start);
+  const inGap = makeGapTest(gaps);
   const add = (t, pkt) => {
     if (t.packets.length < limit) t.packets.push(pkt);
     if (!pkt.key) t.allKey = false;
@@ -430,19 +431,20 @@ function voidHeader(len) {
 function selectItems(c, S, opts, buf) {
   const keep = [], drop = [];
   let cueRel = null;
-  const { videoTrack, gaps = [] } = opts;
+  const { videoTrack } = opts;
+  const inGap = opts.inGap || (opts.inGap = makeGapTest(opts.gaps));
   // zero-run detection inside the payloads we have in memory (rebuild mode only)
   let zeroAt = -1;
   if (buf && buf.length >= ZERO_RUN.length) zeroAt = buf.indexOf(ZERO_RUN);
   for (const it of c.items) {
     if (opts.keepTracks && !opts.keepTracks.has(it.track)) { drop.push(it); continue; }
     const a = c.dataStart + it.start, b = c.dataStart + it.end;
-    let holed = gaps.some(g => a < g.end && b > g.start);
+    let holed = inGap(a, b);
     if (!holed && zeroAt >= 0 && !(opts.pcmTracks && opts.pcmTracks.has(it.track)) && it.payloadEnd - it.payloadStart >= ZERO_RUN.length) {
       const z = buf.subarray(it.payloadStart, it.payloadEnd).indexOf(ZERO_RUN);
       if (z >= 0) { holed = true; S.holesFound = (S.holesFound || 0) + 1; }
     }
-    if (holed) { S.needKey = true; drop.push(it); continue; }
+    if (holed) { S.needKey = true; S.holedBytes = (S.holedBytes || 0) + b - a; drop.push(it); continue; }
     if (videoTrack && it.track === videoTrack && S.needKey && !opts.keepBroken) { if (!it.key) { drop.push(it); continue; } S.needKey = false; }
     const abs = c.tc + it.rel;
     if (opts.trimToKeyframe && videoTrack) {
@@ -456,6 +458,11 @@ function selectItems(c, S, opts, buf) {
   return { keep, drop, cueRel };
 }
 const ZERO_RUN = Buffer.alloc(16384);
+/** A hole inside a picture or sound block leaves the cluster readable, but what was skipped must still be reported.
+ *  When the cluster also breaks off there, the stretch after it is reported with its size, so this one counts for nothing. */
+function holeInBlock(damage, c, bytes) {
+  if (bytes) damage.push({ at: c.pos, bytes: c.damagedAt >= 0 ? 0 : bytes, tcFrom: c.tc, tcTo: c.tc, kind: 'hole-in-block' });
+}
 
 // ------------------------------------------------------------------ rebuild (new file)
 /**
@@ -509,9 +516,9 @@ async function writeSalvaged(reader, outPath, opts) {
         S.pos = nxt; continue;
       }
       if (damage.length && damage[damage.length - 1].tcTo === null) damage[damage.length - 1].tcTo = c.tc;
-      const holesBefore = S.holesFound || 0;
+      const holedBefore = S.holedBytes || 0;
       const { keep, cueRel } = selectItems(c, S, opts, c.buf);
-      if ((S.holesFound || 0) > holesBefore) damage.push({ at: c.pos, bytes: 0, tcFrom: c.tc, tcTo: c.tc, kind: 'hole-in-block' });
+      holeInBlock(damage, c, (S.holedBytes || 0) - holedBefore);
       if (keep.length) {
         const tcEl = E.elUint(ID.Timecode, c.tc);
         let bodyLen = tcEl.length; for (const it of keep) bodyLen += it.end - it.start;
@@ -594,7 +601,9 @@ async function planInPlace(path, opts) {
         pos = nxt; continue;
       }
       if (damage.length && damage[damage.length - 1].tcTo === null) damage[damage.length - 1].tcTo = c.tc;
+      const holedBefore = S.holedBytes || 0;
       const { keep, drop, cueRel } = selectItems(c, S, opts, null);
+      holeInBlock(damage, c, (S.holedBytes || 0) - holedBefore);
       for (const it of drop) edits.ids.push(c.dataStart + it.start);
       if (drop.length) for (const crc of c.crc) edits.ids.push(crc);
       nBlocks += keep.length; nDropped += drop.length;

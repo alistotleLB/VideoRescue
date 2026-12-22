@@ -644,7 +644,7 @@ async function runRepair() {
   try {
     const v = await vr.verify(res.output, $('optGpu').checked, extraTimes);
     finishPhase('verify');
-    setProgLine(`Repaired · checked at ${plural(v.checks.length, 'moment')}`, v.ok ? 'good' : 'warn');
+    setProgLine(`Repaired · ${plural(v.checks.length, 'moment')} checked`, v.ok ? 'good' : 'warn');
     showResult(res, v);
     vr.taskbar(-1);
     vr.notify(v.ok ? 'Video repaired' : 'Video repaired with warnings', `${baseName(res.output)} · plays ${v.start} → ${v.duration}`);
@@ -684,7 +684,7 @@ function showResult(res, v, unchecked) {
     $('resultSub').textContent = `${outName} · ${v.size} · plays ${v.start} to ${v.duration}${took}`;
     $('checksBlock').classList.remove('none');
     const thumbAt = c => (v.thumbs || []).find(t => Math.abs(t.t - c.at) < 0.01);
-    $('filmstrip').style.gridTemplateColumns = `repeat(${Math.max(5, v.checks.length)}, 1fr)`;
+    $('filmstrip').style.gridTemplateColumns = `repeat(${Math.min(8, Math.max(5, v.checks.length))}, 1fr)`;
     $('filmstrip').innerHTML = v.checks.map(c => {
       const t = thumbAt(c);
       const tip = (c.errors ? c.sample.join(' · ') : 'Plays cleanly here') + (c.afterHole ? ' (right after a repaired hole)' : '');

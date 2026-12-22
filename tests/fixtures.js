@@ -158,4 +158,19 @@ function freshUnfinishedMp4() {
   return { full, file: f, hole };
 }
 
-module.exports = { build, fresh, freshWithSample, freshUnfinishedMp4, buildLong, freshLongCut, buildCamera, freshCameraCut, CAMERA: Object.keys(CAMERA), DIR };
+/** A recording of over 256 MB (only those get the quick scan), with [start, end) byte ranges never written. */
+function freshBig(name, missing) {
+  const src = path.join(DIR, 'big.mkv');
+  if (!fs.existsSync(src)) {
+    const tmp = path.join(DIR, 'big.tmp.mkv');
+    execFileSync('ffmpeg', ['-y', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=25', '-t', '2600', '-vf', 'noise=alls=20:allf=t', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '25',
+      '-b:v', '1M', '-minrate', '1M', '-maxrate', '1M', '-bufsize', '1M', '-x264-params', 'nal-hrd=cbr', tmp]);
+    fs.renameSync(tmp, src);
+  }
+  const d = path.join(DIR, 'run', 'big-' + Date.now()); fs.mkdirSync(d, { recursive: true });
+  const f = path.join(d, name || 'big.mkv'); fs.copyFileSync(src, f);
+  const fd = fs.openSync(f, 'r+'); for (const [a, b] of missing) fs.writeSync(fd, Buffer.alloc(b - a), 0, b - a, a); fs.closeSync(fd);
+  return f;
+}
+
+module.exports = { freshBig, build, fresh, freshWithSample, freshUnfinishedMp4, buildLong, freshLongCut, buildCamera, freshCameraCut, CAMERA: Object.keys(CAMERA), DIR };

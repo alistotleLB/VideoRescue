@@ -123,7 +123,8 @@ check('holes-repair', async t => {
 
 check('cancel', async t => {
   const a = await launch(); t.app = a;
-  await a.open(fx.fresh('holes', null, 'Harbour interview - camera A.mkv'));
+  // a big file: a small one is repaired within 60 ms, before the click arrives on a busy PC
+  await a.open(fx.freshBig('Harbour interview - camera A.mkv', [[100 << 20, 101 << 20], [180 << 20, 182 << 20], [240 << 20, 241 << 20]]));
   await a.repair();                                   // a finished repair first, so a stale result could be left over
   await a.ev(`document.getElementById('againBtn').click()`); await sleep(150);
   await a.ev(`void runRepair(); setTimeout(() => document.getElementById('cancelBtn').click(), 5)`);
@@ -301,6 +302,18 @@ check('remembers-and-guards', async t => {
   await a.ev(`document.getElementById('settingsBtn').click()`); await sleep(100);
   await a.ev(`document.getElementById('setNotify').click()`); await sleep(300);
   t.ok(!(await a.ev(`document.getElementById('setContext').disabled`)) && !/available on Windows/.test(await a.text()), 'changing one setting does not grey out the right-click switch');
+});
+
+check('very-many-holes', async t => {
+  const M = 1 << 20, missing = []; for (let i = 0; i < 45; i++) missing.push([(72 + 4 * i) * M, (73 + 4 * i + (i % 2)) * M]);
+  const a = await launch(); t.app = a;
+  await a.open(fx.freshBig('Festival recording - main stage.mkv', missing)); await a.shot('43-very-many-holes');
+  t.ok(await a.ev('state.report.gaps.length') === 45, 'every hole is found: ' + await a.ev('state.report.gaps.length'));
+  await a.repair(); await a.shot('44-very-many-holes-repaired');
+  const film = JSON.parse(await a.ev(`JSON.stringify([...document.querySelectorAll('#filmstrip figure')].map(f => f.getBoundingClientRect().width))`));
+  t.ok(film.length === 24 && Math.min(...film) > 80, `the pictures stay big enough to see: ${film.length}, ${Math.round(Math.min(...film))} px wide`);
+  t.ok(await a.ev(`(e => e.scrollWidth <= e.clientWidth && /24 moments/.test(e.textContent))(document.getElementById('progLine'))`), 'the status line fits: ' + await a.ev(`document.getElementById('progLine').textContent`));
+  t.ok((await a.ev(`document.getElementById('damageList').textContent`)).includes('45 holes'), 'the result still names every hole');
 });
 
 check('output-name-taken', async t => {

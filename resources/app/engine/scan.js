@@ -4,12 +4,12 @@
 // Quick mode (default):
 //   1. read the first and last 64 MB completely (headers and tails matter most);
 //   2. probe one 16 KB block every `stride` bytes in between (≈0.5–1 MB, many reads in flight);
-//   3. every run of empty probes becomes one gap; its two edges are located by binary search
-//      between the last non-empty probe and the first empty one — ~6 reads per edge, so a
-//      gap costs the same whether it is 1 MB or 100 GB;
+//   3. wherever a probe is empty, read everything from the last probe with data to the next one: pieces that did
+//      arrive may lie between two empty probes, and what is called a hole here is skipped by the repair;
 //   4. edges are tightened to the exact byte.
-// Download gaps are whole pieces (≥ 16 KB, typically ≥ 1 MB in large files), so this finds them
-// while reading well under 1% of the file. Full mode reads everything sequentially.
+// So it skips through data and reads holes in full (as fast as closely spaced probes, and exact): a reported hole never
+// holds data. A hole smaller than the stride can go unnoticed; the repair finds those itself while copying.
+// Full mode reads everything sequentially.
 
 const fs = require('fs');
 
@@ -24,9 +24,18 @@ async function scanZeroGaps(path, { cells = 600, onProgress, signal, mode = 'qui
     const { size } = await fh.stat();
     let bytesRead = 0, reads = 0;
     const blockBuf = Buffer.allocUnsafe(BLOCK);
-    const probe = async (pos, buf = blockBuf) => {
-      const { bytesRead: n } = await fh.read(buf, 0, Math.min(BLOCK, size - pos), pos);
-      bytesRead += n; reads++;
+    /** Reads exactly `len` bytes. A read may return less (network drives): what was not read must never pass for a hole. */
+    const readFull = async (buf, len, pos) => {
+      let n = 0;
+      while (n < len) {
+        const r = await fh.read(buf, n, len - n, pos + n); reads++;
+        if (!r.bytesRead) throw new Error('This file got shorter while it was being checked. Open it again when nothing else is using it.');
+        n += r.bytesRead;
+      }
+      return n;
+    };
+    const probe = async (pos, buf) => {
+      const n = await readFull(buf, Math.min(BLOCK, size - pos), pos); bytesRead += n;
       return isZero(buf, n);
     };
     const check = () => { if (signal && signal.aborted) throw new Error('Cancelled'); };
@@ -37,16 +46,13 @@ async function scanZeroGaps(path, { cells = 600, onProgress, signal, mode = 'qui
 
     // ---- 1. dense regions
     const dense = quick ? [[0, edge], [Math.floor((size - edge) / BLOCK) * BLOCK, size]] : [[0, size]];
-    const denseTotal = dense.reduce((a, [x, y]) => a + y - x, 0);
     const CH = 16 << 20; const big = Buffer.allocUnsafe(CH);
-    let denseDone = 0;
-    for (const [a, b] of dense) {
+    /** Reads [a, b) completely. Keeps only the blocks at data/empty transitions, plus the region's ends: enough to find edges. */
+    const readAll = async (a, b, onRead) => {
       let prevZ = null;
       for (let pos = a; pos < b; pos += CH) {
         check();
-        const { bytesRead: n } = await fh.read(big, 0, Math.min(CH, b - pos), pos);
-        bytesRead += n; reads++;
-        // keep only blocks at data/empty transitions (plus region ends) — enough for edge finding
+        const n = await readFull(big, Math.min(CH, b - pos), pos); bytesRead += n;
         for (let off = 0; off < n; off += BLOCK) {
           const m = Math.min(BLOCK, n - off), z = isZero(big.subarray(off, off + m), m), at = pos + off;
           if (z) missingSoFar += m;
@@ -58,10 +64,12 @@ async function scanZeroGaps(path, { cells = 600, onProgress, signal, mode = 'qui
           }
           prevZ = z;
         }
-        denseDone += n;
-        report((quick ? 0.3 : 1) * denseDone / denseTotal, `${fmtMB(missingSoFar)} missing so far`);
+        onRead(n);
       }
-    }
+    };
+    const denseTotal = dense.reduce((a, [x, y]) => a + y - x, 0);
+    let denseDone = 0;
+    for (const [a, b] of dense) await readAll(a, b, n => { denseDone += n; report((quick ? 0.3 : 1) * denseDone / denseTotal, `${fmtMB(missingSoFar)} missing so far`); });
 
     // ---- 2. sparse probes in the middle (many reads in flight)
     if (quick) {
@@ -78,50 +86,55 @@ async function scanZeroGaps(path, { cells = 600, onProgress, signal, mode = 'qui
           const k = next++;
           mid[k] = { pos: positions[k], zero: await probe(positions[k], buf) };
           if (mid[k].zero) zeros++;
-          if (++done % 256 === 0) report(0.3 + 0.6 * done / positions.length, `≈${fmtMB(missingSoFar + zeros * st)} missing so far`);
+          if (++done % 256 === 0) report(0.3 + 0.2 * done / positions.length, `≈${fmtMB(missingSoFar + zeros * st)} missing so far`);
         }
       }));
-      probes.push(...mid);
+      // ---- 3. read every stretch next to an empty probe completely
+      const last = probes.findIndex(p => p.pos === dense[1][0]);         // the last 64 MB start here
+      const line = [probes[last - 1], ...mid, probes[last]], unsure = [];
+      for (let k = 1; k < line.length; k++) {
+        const a = line[k - 1].pos + BLOCK, b = line[k].pos;
+        if (b <= a || !(line[k - 1].zero || line[k].zero)) continue;
+        const u = unsure[unsure.length - 1];
+        if (u && u[1] + BLOCK >= a) u[1] = b; else unsure.push([a, b]);  // one long read: the probe between them is read again
+      }
+      const total = unsure.reduce((n, [a, b]) => n + b - a, 0); let read = 0, u = 0;
+      for (const p of mid) { while (u < unsure.length && unsure[u][1] <= p.pos) u++; if (!(u < unsure.length && p.pos >= unsure[u][0])) probes.push(p); }
+      for (const [a, b] of unsure) await readAll(a, b, n => { read += n; report(0.5 + 0.5 * read / total, `looking for footage inside the holes · ${fmtMB(read)} of ${fmtMB(total)}`); });
       probes.sort((a, b) => a.pos - b.pos);
     }
 
-    // ---- 3. runs of empty probes -> gaps; binary-search the edges
+    // ---- 4. runs of empty probes -> gaps. The block before and the block after each run hold data: tighten to the byte there
     const gaps = [];
     let i = 0;
     while (i < probes.length) {
       if (!probes[i].zero) { i++; continue; }
+      check();
       let j = i; while (j + 1 < probes.length && probes[j + 1].zero) j++;
-      // left edge: between probes[i-1] (data) and probes[i] (empty)
-      let start = probes[i].pos;
+      let start = 0, end = size;
       if (i > 0) {
-        let lo = probes[i - 1].pos, hi = probes[i].pos;
-        while (hi - lo > BLOCK) { const m = lo + Math.floor((hi - lo) / 2 / BLOCK) * BLOCK; check(); if (await probe(m)) hi = m; else lo = m; }
-        start = hi;
-        // tighten to the byte: trailing zeros of the last data block
-        const { bytesRead: n } = await fh.read(blockBuf, 0, Math.min(BLOCK, size - lo), lo); if (quick) bytesRead += n; reads++;   // full mode: already counted
-        let k = n; while (k > 0 && blockBuf[k - 1] === 0) k--; start = lo + k;
-      } else start = 0;
-      // right edge: between probes[j] (empty) and probes[j+1] (data)
-      let end;
+        const at = probes[i].pos - BLOCK;
+        const n = await readFull(blockBuf, BLOCK, at); if (quick) bytesRead += n;   // full mode: already counted
+        let k = n; while (k > 0 && blockBuf[k - 1] === 0) k--; start = at + k;
+      }
       if (j + 1 < probes.length) {
-        let lo = probes[j].pos, hi = probes[j + 1].pos;
-        while (hi - lo > BLOCK) { const m = lo + Math.floor((hi - lo) / 2 / BLOCK) * BLOCK; check(); if (await probe(m)) lo = m; else hi = m; }
-        const { bytesRead: n } = await fh.read(blockBuf, 0, Math.min(BLOCK, size - hi), hi); if (quick) bytesRead += n; reads++;
-        let k = 0; while (k < n && blockBuf[k] === 0) k++; end = hi + k;
-      } else end = size;
+        const at = probes[j + 1].pos;
+        const n = await readFull(blockBuf, Math.min(BLOCK, size - at), at); if (quick) bytesRead += n;
+        let k = 0; while (k < n && blockBuf[k] === 0) k++; end = at + k;
+      }
       gaps.push({ start, end });
       i = j + 1;
     }
 
-    // ---- 4. partly written first/last block (sub-16 KB zero runs at the very ends)
+    // ---- 5. partly written first/last block (sub-16 KB zero runs at the very ends)
     {
       // these bytes were already counted by the dense pass, so they are not added to bytesRead again
       const n = Math.min(size, 1 << 20); const tb = Buffer.allocUnsafe(n);
-      let r = await fh.read(tb, 0, n, size - n); reads++;
-      let k = r.bytesRead; while (k > 0 && tb[k - 1] === 0) k--;
-      if (r.bytesRead - k >= 4096) gaps.push({ start: size - (r.bytesRead - k), end: size });
-      r = await fh.read(tb, 0, n, 0); reads++;
-      k = 0; while (k < r.bytesRead && tb[k] === 0) k++;
+      await readFull(tb, n, size - n);
+      let k = n; while (k > 0 && tb[k - 1] === 0) k--;
+      if (n - k >= 4096) gaps.push({ start: size - (n - k), end: size });
+      await readFull(tb, n, 0);
+      k = 0; while (k < n && tb[k] === 0) k++;
       if (k >= 4096) gaps.push({ start: 0, end: k });
     }
     gaps.sort((a, b) => a.start - b.start);
@@ -142,4 +155,20 @@ async function scanZeroGaps(path, { cells = 600, onProgress, signal, mode = 'qui
   } finally { await fh.close(); }
 }
 
-module.exports = { scanZeroGaps };
+/** A quick test for "is this stretch in a hole?": a badly broken file has thousands of holes and millions of blocks. */
+function makeGapTest(gaps) {
+  const g = (gaps || []).slice().sort((a, b) => a.start - b.start);
+  return (a, b) => {           // does [a,b) touch a zero-filled hole?
+    let lo = 0, hi = g.length - 1;
+    while (lo <= hi) { const m = (lo + hi) >> 1; if (g[m].end <= a) lo = m + 1; else hi = m - 1; }
+    return lo < g.length && g[lo].start < b;
+  };
+}
+/** The first hole that ends after `pos` (it may hold `pos`), or undefined. `gaps`: sorted, as the scan returns them. */
+function gapAfter(gaps, pos) {
+  let lo = 0, hi = gaps.length;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (gaps[m].end <= pos) lo = m + 1; else hi = m; }
+  return gaps[lo];
+}
+
+module.exports = { scanZeroGaps, makeGapTest, gapAfter };

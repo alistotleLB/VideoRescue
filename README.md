@@ -53,7 +53,7 @@ VideoRescue reads what is left, tells you in plain words what happened, and buil
 - **Keep your original safe.** The repair is written to a new file next to the original. The damaged file is never changed unless you choose "Repair in place", and even that has an Undo.
 - **Rescue unfinished downloads.** A video that stopped downloading halfway has holes in it. VideoRescue skips the holes cleanly and makes everything else play.
 - **Rescue recordings that were cut off.** A camera, phone or drone that lost power while recording leaves a file nothing can open. Give VideoRescue a short healthy clip from the same camera and it rebuilds the recording.
-- **Check the result at a glance.** After every repair the new video is tested at several moments, including right after each hole, and you see a picture from each one.
+- **Check the result at a glance.** After every repair the new video is tested at several moments, including right after holes, and you see a picture from each one.
 - **Repair from the right-click menu.** Switch it on in Settings, then right-click any video and choose "Repair with VideoRescue".
 
 ## A look around

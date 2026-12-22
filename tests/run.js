@@ -664,6 +664,69 @@ test('G7: a phone recording (HEVC with AAC sound) is rebuilt exactly with a samp
   let worst = 0; for (let i = 0; i < n; i++) worst = Math.max(worst, Math.abs(want.readInt16LE(i * 2) - have.readInt16LE(i * 2)));
   assert(worst <= 2, 'the sound differs from the original by up to ' + worst);
 });
+test('G8: the quick scan never calls anything empty that is not, whatever pieces arrived', async () => {
+  const { scanZeroGaps } = require(path.join(APP, 'engine', 'scan')); const K = 1024, M = K * K, SIZE = 24 * M + 12345;
+  const d = path.join(fx.DIR, 'run', 'pieces-' + Date.now()); fs.mkdirSync(d, { recursive: true }); const f = path.join(d, 'pieces.bin');
+  let seed = 7; const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  for (const [piece, have] of [[16 * K, 0.5], [64 * K, 0.3], [256 * K, 0.5], [256 * K, 0.1], [300001, 0.4], [M, 0.5], [5 * M, 0.5], [SIZE, 1], [SIZE, 0], [0, 0]]) {
+    const b = Buffer.alloc(SIZE, 0xA5);
+    if (piece) { for (let p = 0; p < SIZE; p += piece) if (rnd() >= have) b.fill(0, p, Math.min(SIZE, p + piece)); }
+    else for (let p = M; p < SIZE - M; p += 512 * K) if (p === M || p + 512 * K >= SIZE - M || rnd() < 0.5) b.fill(0, p, p + 16 * K);   // single blocks, each on a spot the scan looks at
+    fs.writeFileSync(f, b);
+    const quick = await scanZeroGaps(f, { edge: M }), full = await scanZeroGaps(f, { mode: 'full' }), what = `pieces of ${piece} bytes, ${100 * have}% there`;
+    assert(quick.mode === 'quick' && full.mode === 'full', what + ': wrong mode');
+    const wrong = quick.gaps.filter(g => !b.subarray(g.start, g.end).equals(Buffer.alloc(g.end - g.start)));
+    assert(!wrong.length, `${what}: ${wrong.length} of ${quick.gaps.length} holes contain data, first ${JSON.stringify(wrong[0])}`);
+    const real = new Set(full.gaps.map(g => g.start + '-' + g.end)), odd = quick.gaps.filter(g => !real.has(g.start + '-' + g.end));
+    assert(!odd.length, `${what}: ${odd.length} holes have other edges than in the full scan, first ${JSON.stringify(odd[0])}`);
+    // every hole that covers a spot the scan looks at must be found
+    const looksAt = g => { for (let p = M; p < SIZE - M; p += 512 * K) if (g.start <= p && g.end >= p + 16 * K) return true; return g.start < M || g.end > SIZE - M; };
+    const found = new Set(quick.gaps.map(g => g.start + '-' + g.end)), lost = full.gaps.filter(g => looksAt(g) && !found.has(g.start + '-' + g.end));
+    assert(!lost.length, `${what}: ${lost.length} holes were missed, first ${JSON.stringify(lost[0])}`);
+    assert(quick.bytesRead <= 2 * M + SIZE / 32 + quick.zeroBytes + (quick.gaps.length + 1) * 1.1 * M, `${what}: read ${quick.bytesRead} bytes`);
+  }
+});
+test('G8: a drive that returns less than asked for never turns footage into a hole', async () => {
+  const { scanZeroGaps } = require(path.join(APP, 'engine', 'scan')); const M = 1 << 20, SIZE = 24 * M + 777;
+  const d = path.join(fx.DIR, 'run', 'short-' + Date.now()); fs.mkdirSync(d, { recursive: true }); const f = path.join(d, 'short.bin');
+  const b = Buffer.alloc(SIZE); for (const [x, y] of [[0, 3 * M], [9 * M + 5000, 9 * M + 300000], [15 * M, 19 * M], [23 * M, SIZE]]) b.fill(0xA5, x, y);
+  fs.writeFileSync(f, b); const right = await scanZeroGaps(f, { mode: 'full' }); assert(right.gaps.length === 3, 'holes: ' + right.gaps.length);
+  const open = fs.promises.open;
+  fs.promises.open = async (...a) => { const fh = await open(...a); return { stat: () => fh.stat(), close: () => fh.close(), read: (buf, off, len, pos) => fh.read(buf, off, Math.max(1, Math.ceil(len * 0.6)), pos) }; };
+  try { for (const mode of ['quick', 'full']) { const s = await scanZeroGaps(f, { mode, edge: M }); assert(JSON.stringify(s.gaps) === JSON.stringify(right.gaps), `${mode}: ${JSON.stringify(s.gaps)}`); } } finally { fs.promises.open = open; }
+});
+test('G8: a hole inside one big picture is reported as skipped, in a copy and in place', async () => {
+  const f = fx.fresh('healthy'); const MKVE = MKV, hr = await R.analyze(f, {});
+  const buf = fs.readFileSync(f); let best = null;                    // the biggest block in the file
+  const reader = { size: buf.length, get: (p, n) => buf.subarray(p, p + n) };
+  for (let p = hr.firstClusterPos; p >= 0 && p < buf.length;) { const c = MKVE.readCluster(reader, p, null); if (!c) break; for (const it of c.items) { const n = it.end - it.start; if (!best || n > best.n) best = { n, at: c.dataStart + it.start }; } if (c.end <= p) break; p = c.end; }
+  assert(best && best.n > 36000, 'no big block: ' + JSON.stringify(best));
+  const fd = fs.openSync(f, 'r+'); fs.writeSync(fd, Buffer.alloc(best.n - 4000), 0, best.n - 4000, best.at + 3000); fs.closeSync(fd);
+  for (const mode of ['rebuild', 'inplace']) {
+    const res = await R.repair(await R.analyze(f, {}), { mode });
+    assert(res.damage.some(d => d.bytes >= best.n - 100 && d.bytes < best.n + 100), `${mode}: the block of ${best.n} bytes is not reported: ${JSON.stringify(res.damage)}`);
+  }
+});
+test('G8: a video with very many holes is checked at a limited number of moments, spread over all of it', async () => {
+  const f = fx.fresh('healthy'); const whole = await R.verify(f, {}); const times = [];
+  for (let t = whole.startS + 1; t < whole.endS; t += 0.7) times.push(t);
+  const v = await R.verify(f, { extraTimes: times }); const after = v.checks.filter(c => c.afterHole).map(c => c.at);
+  assert(v.checks.length <= 24 && v.checks.length >= Math.min(24, whole.endS / 4 | 0), `${v.checks.length} moments`);
+  assert(new Set(v.checks.map(c => c.at)).size === v.checks.length, 'a moment is checked twice');
+  assert(v.ok && Math.max(...after) > whole.endS * 0.8 && Math.min(...after) < whole.endS * 0.2, 'not spread: ' + after);
+});
+test('G8: footage that survived between two holes is kept in a big file', async () => {
+  const K = 1024, M = K * K; const missing = [];
+  for (let p = 100 * M; p < 110 * M; p += 512 * K) missing.push([p, p + 256 * K]);              // every second piece; each hole lies on a spot the scan looks at
+  missing.push([200 * M, 200 * M + 256 * K], [200 * M + 300 * K, 201 * M]);                       // a small piece next to a hole's edge
+  const f = fx.freshBig('islands.mkv', missing); const kept = {};
+  for (const scanMode of ['quick', 'full']) {
+    const rep = await R.analyze(f, { scanMode }); assert(rep.scanMode === scanMode, 'scan mode ' + rep.scanMode);
+    const res = await R.repair(rep, { output: path.join(path.dirname(f), scanMode + '.mkv') });
+    kept[scanMode] = run('ffprobe', ['-v', 'error', '-select_streams', 'v', '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', res.output]).toString().trim().split(/\r?\n/).length;
+  }
+  assert(kept.quick === kept.full, `${kept.full - kept.quick} pictures lost: ${kept.quick} kept, ${kept.full} survived`);
+});
 
 // ---------------------------------------------------------------- runner
 (async () => {

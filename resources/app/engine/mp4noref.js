@@ -21,6 +21,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
+const { makeGapTest } = require('./scan');
 const E = require('./ebml');
 const { ID } = E;
 const { HeaderReader } = require('./io');
@@ -141,16 +142,6 @@ function genericVc(codec) {
     isSlice: n => { const t = n[0] & 31; return t === 1 || t === 5; },
     startsAU: (n, has) => { const t = n[0] & 31; if (t === 9) return true; if (!has) return false; if ([6, 7, 8].includes(t)) return true; return (t === 1 || t === 5) && (n[1] & 0x80) !== 0; },
     isKey: types => types.includes(5),
-  };
-}
-
-// ------------------------------------------------------------------ gaps
-function makeGapTest(gaps) {
-  const g = (gaps || []).slice().sort((a, b) => a.start - b.start);
-  return (a, b) => {           // does [a,b) touch a zero-filled hole?
-    let lo = 0, hi = g.length - 1;
-    while (lo <= hi) { const m = (lo + hi) >> 1; if (g[m].end <= a) lo = m + 1; else hi = m - 1; }
-    return lo < g.length && g[lo].start < b;
   };
 }
 
