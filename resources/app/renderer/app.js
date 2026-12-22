@@ -480,6 +480,17 @@ function setOutput(p, replace = false) {
   el.innerHTML = '<span class="out-name" title="' + esc(p) + '">' + esc(p.slice(i + 1)) + '</span><span class="out-dir" title="' + esc(p) + '">' + esc(shortDir(p.slice(0, i + 1))) + '</span>';
 }
 
+/** The save folder was changed in Settings: the next copy goes there. During a job it waits until the job has ended. */
+async function applySaveFolder() {
+  const r = state.report;
+  if (state.busy) { state.folderChanged = true; return; }
+  state.folderChanged = false;
+  if (!r) return;
+  const p = await vr.adjustOutput(r.besideOriginal);
+  if (state.busy) { state.folderChanged = true; return; }           // a job started meanwhile
+  if (r === state.report) { setOutput(p); updateDriveTip(); }
+}
+
 function applyMode() {
   const inplace = mode() === 'inplace';
   $('outBlock').classList.toggle('hidden', inplace);
@@ -540,7 +551,7 @@ function resetView() {
 }
 
 function setBusy(b) {
-  state.busy = b;
+  state.busy = b; if (b) state.cancelAsked = false;
   vr.setBusy(b);
   const alt = $('useAlt'); if (alt) alt.disabled = b;
   $('clearRef').disabled = b;
@@ -552,6 +563,7 @@ function setBusy(b) {
   ['optTrim', 'optKeep', 'optGpu', 'optFps'].forEach(id => { $(id).disabled = b; });
   $('browse').disabled = b; $('changeFile').disabled = b; $('pickRef').disabled = b; $('changeOut').disabled = b || !(state.report && state.report.canRepair);
   refreshMain();
+  if (!b && state.folderChanged) applySaveFolder();
 }
 
 async function openFile(file, { keepReference = false, noSample = false } = {}) {
@@ -572,7 +584,7 @@ async function openFile(file, { keepReference = false, noSample = false } = {}) 
   const t0 = Date.now();
   try {
     state.report = await vr.analyze(file, state.reference, noSample && !state.reference);
-    const besideOriginal = state.report.output;
+    const besideOriginal = state.report.besideOriginal = state.report.output;   // kept: the save folder can be changed in Settings
     state.report.output = await vr.adjustOutput(besideOriginal);
     // the usual folder is missing when the copy did not land in it (it may also be the original's own folder: that is fine)
     const dirKey = p => p.replace(/[\\/]+$/, '').toLowerCase();
@@ -641,7 +653,9 @@ async function runRepair() {
   state.lastOutput = res.output;
   // the repaired file exists from here on, whatever the check says
   const extraTimes = (res.damage || []).filter(d => d.resumeMs != null && d.bytes > 65536).map(d => d.resumeMs / 1000 + 0.5);
+  setPhase('verify');
   try {
+    if (state.cancelAsked) throw new Error('Cancelled');            // pressed after the repair had ended, before the check began
     const v = await vr.verify(res.output, $('optGpu').checked, extraTimes);
     finishPhase('verify');
     setProgLine(`Repaired · ${plural(v.checks.length, 'moment')} checked`, v.ok ? 'good' : 'warn');
@@ -805,7 +819,7 @@ const chooseFile = async () => { if (!state.busy) openFile(await vr.pickFile());
 $('browse').onclick = chooseFile;
 $('changeFile').onclick = chooseFile;
 $('mainBtn').onclick = () => { if (state.done) { if (state.lastOutput) vr.openPath(state.lastOutput); } else runRepair(); };
-$('cancelBtn').onclick = () => { vr.cancel(); $('workLabel').textContent = 'Cancelling…'; log('Cancelling…', true); };
+$('cancelBtn').onclick = () => { state.cancelAsked = true; vr.cancel(); $('workLabel').textContent = 'Cancelling…'; log('Cancelling…', true); };
 $('changeOut').onclick = async () => {
   for (;;) {
     const p = await vr.pickOutput(state.output, state.file);
@@ -872,7 +886,7 @@ document.querySelectorAll('#outPref button').forEach(b => b.onclick = async () =
   if (b.dataset.v === 'folder') { const f = await vr.pickFolder(); if (!f) return; SET = await vr.setSettings({ outputFolder: f }); }
   else SET = await vr.setSettings({ outputFolder: '' });
   renderSettings();
-  if (state.report && !state.busy) { setOutput(await vr.adjustOutput(state.report.output)); updateDriveTip(); }
+  applySaveFolder();
 });
 $('setContext').onchange = async e => {
   $('setStatus').textContent = 'Updating File Explorer…';
@@ -886,7 +900,7 @@ $('resetSettings').onclick = async () => {
   if (!(await ask({ title: 'Reset repair options?', text: 'Repair mode, the repair choices and the save folder go back to how they started.', ok: 'Reset', cancel: 'Cancel' })) || state.busy) return;
   await vr.setSettings({ mode: 'rebuild', trim: true, keepBroken: false, gpu: false, outputFolder: '' });
   await loadSettings(); applyMode();
-  if (state.report && !state.done) { setOutput(await vr.adjustOutput(state.report.output)); updateDriveTip(); }
+  await applySaveFolder();
   $('setStatus').textContent = 'Repair options were reset.';
 };
 vr.onOpenFile(f => openFile(f));

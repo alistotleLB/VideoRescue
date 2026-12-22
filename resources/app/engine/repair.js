@@ -109,7 +109,13 @@ function spaceNeeded(r) {
   return Math.min(r.size, Math.ceil(present * 1.05));
 }
 /** analyze(), plus how much room the repaired copy needs, so the page can say so before Repair is pressed. */
-async function analyzeWithNeed(...args) { const r = await analyze(...args); r.spaceNeeded = spaceNeeded(r); return r; }
+async function analyzeWithNeed(file, opts = {}) {
+  const { signal } = opts; let r;
+  try { r = await ff.withSignal(signal, () => analyze(file, opts)); } catch (e) { if (signal && signal.aborted) throw ff.cancelled(); throw e; }
+  if (signal && signal.aborted) throw ff.cancelled();      // what a cancelled search came up with is not a result
+  r.spaceNeeded = spaceNeeded(r);
+  return r;
+}
 
 const DOWNLOAD_MARKER = /\.(fdmdownload|part|crdownload|!ut|!qb|bc!|aria2|download)$/i;
 
@@ -283,7 +289,8 @@ async function analyze(file, { emit = () => {}, signal, referenceFile, hints, sc
 
     phase('clusters', 'Locating media clusters');
     const segStart = hdr.segmentDataStart > 0 ? hdr.segmentDataStart : 0;
-    const first = mkv.findCluster(reader, segStart, { gaps: scan.gaps });
+    const pause = ff.makePause(signal);
+    const first = await mkv.searchCluster(reader, segStart, { gaps: scan.gaps }, pause);
     if (first < 0) { report.issues.push({ level: 'error', text: 'No intact Matroska clusters were found.' }); return report; }
     report.firstClusterPos = first;
     const fc = mkv.readCluster(reader, first, null);
@@ -295,7 +302,7 @@ async function analyze(file, { emit = () => {}, signal, referenceFile, hints, sc
     for (let back = 8 << 20; back <= 256 << 20 && report.endMs == null; back *= 2) {
       const from = Math.max(first, reader.size - back);
       let at = from, last = -1;
-      while ((at = mkv.findCluster(reader, at, { gaps: scan.gaps, chain: false, limit: reader.size })) >= 0) { last = at; at += 4; }
+      while ((at = await mkv.searchCluster(reader, at, { gaps: scan.gaps, chain: false }, pause)) >= 0) { last = at; at += 4; await pause(); }
       if (last >= 0) { const lc = mkv.readCluster(reader, last, null); if (lc) report.endMs = (lc.tc + Math.max(0, ...lc.items.map(i => i.rel))) * report.timescale / 1e6; }
       if (from === first) break;
     }
@@ -303,7 +310,7 @@ async function analyze(file, { emit = () => {}, signal, referenceFile, hints, sc
     phase('tracks', trackDefs ? 'Checking tracks' : 'Identifying codecs from raw packets');
     const hr = new HeaderReader(file);
     let sampled;
-    try { sampled = mkv.sampleTracks(reader, first, { gaps: scan.gaps, hr }); } finally { hr.close(); }
+    try { sampled = await mkv.sampleTracks(reader, first, { signal, gaps: scan.gaps, hr }); } finally { hr.close(); }
     knownTracks = new Set(sampled.keys());
     if (!trackDefs) {
       const res = await identifyTracks(sampled, { tsNs: report.timescale, ...hintsFromName(file), ...(hints || {}), log, progress: v => progress('tracks', v), refConfigs });
@@ -324,7 +331,7 @@ async function analyze(file, { emit = () => {}, signal, referenceFile, hints, sc
       try {
         const videoTrack = (trackDefs.find(t => t.type === 1) || {}).number;
         await mkv.writeSalvaged(reader, tmp, { tracks: trackDefs, tracksRaw, timescale: report.timescale, gaps: scan.gaps, firstClusterPos: first,
-          knownTracks, keepTracks: new Set(trackDefs.map(t => t.number)), trimToKeyframe: true, videoTrack, maxClusters: 12 });
+          knownTracks, keepTracks: new Set(trackDefs.map(t => t.number)), trimToKeyframe: true, videoTrack, maxClusters: 12, signal });
         // one ffmpeg launch: decode-test the sample and grab a preview frame at the same time
         const pr = await ff.run(['-v', 'verbose', '-i', tmp, '-map', '0:v?', '-map', '0:a?', '-t', '3', '-f', 'null', '-',
           '-map', '0:v:0?', '-ss', '2', '-frames:v', '1', '-vf', 'scale=640:-2', '-strict', '-1', '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1'], { timeoutMs: 120000, wantStdout: true, signal });
@@ -445,7 +452,8 @@ async function repair(report, { output, overwrite = false, mode = 'rebuild', tri
   if (resume) checkPausedCopy(part, resume, report.file);
   let res;
   try {
-    res = await writeRepair(report, part, { out, trimToKeyframe, keepBroken, emit, signal, timeBudgetMs, resume, t0, log, di, fps });
+    res = await ff.withSignal(signal, () => writeRepair(report, part, { out, trimToKeyframe, keepBroken, emit, signal, timeBudgetMs, resume, t0, log, di, fps }));
+    await ff.makePause(signal)(true);                      // Cancel: last point where the copy has no final name yet
   } catch (e) {
     removeQuietly(part);
     if (signal && signal.aborted) throw ff.cancelled();
@@ -551,7 +559,7 @@ async function repairInPlace(report, { trimToKeyframe, keepBroken, emit, signal,
   emit({ type: 'phase', name: 'repair', label: 'Repairing in place' });
   const plan = await mkv.planInPlace(report.file, { ...common, onProgress: (v, info) => emit({ type: 'progress', name: 'repair', value: v * 0.98, info: info && `walking headers · ${fmtTime(info.timeMs)}` }) });
   if (!plan.ok) throw new Error('In-place repair not possible: ' + plan.reason);
-  if (signal && signal.aborted) throw ff.cancelled();   // last point where nothing has been written yet
+  await ff.makePause(signal)(true);                    // Cancel: last point where nothing has been written yet
   checkUnchanged(report);                              // planning reads the whole file, which can take minutes
   report.patched = true;                               // from here on Undo is what makes this check true again
   const res = await mkv.applyInPlace(report.file, plan, { ...common, journal });

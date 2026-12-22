@@ -4,6 +4,7 @@
 const fs = require('fs');
 const crypto = require('crypto');
 const { makeGapTest, gapAfter } = require('./scan');
+const { makePause } = require('./ffmpeg');
 const E = require('./ebml');
 const { HeaderReader, StagedWriter } = require('./io');
 const { ID } = E;
@@ -306,11 +307,12 @@ function scanClusterLight(hr, pos) {
  * without reading gigabytes of video.
  * Returns Map(track -> {packets:[{pts,key,data,flags,dur,group}], blockGroups, simpleBlocks, bytes})
  */
-function sampleTracks(reader, firstPos, { gaps = [], hr, maxPos = Infinity, limit = 900, minSpan = 900000, fullBytes = 64 << 20, minRun = 120 } = {}) {
+async function sampleTracks(reader, firstPos, { signal, gaps = [], hr, maxPos = Infinity, limit = 900, minSpan = 900000, fullBytes = 64 << 20, minRun = 120 } = {}) {
   // Besides the first `limit` packets of every track (for codec sniffing), keep the longest
   // *unbroken* run of packets that starts at a keyframe. Files with many holes break the
   // sample into pieces; decoder-configuration recovery needs consecutive frames.
   const tracks = new Map();
+  const pause = makePause(signal);
   let pos = firstPos, lastTc = -Infinity, firstTc = null;
   const track = n => {
     let t = tracks.get(n);
@@ -330,14 +332,14 @@ function sampleTracks(reader, firstPos, { gaps = [], hr, maxPos = Infinity, limi
     if (t.seg.length < limit) t.seg.push(pkt);
   };
   const wants = (t, len) => len < (8 << 20) && (t.packets.length < limit || (!t.allKey && runLen(t) < minRun));
-  const next = c => {
+  const next = async c => {
     let n;
-    if (c.damagedAt >= 0) { n = findCluster(reader, c.damagedAt + 1, { gaps, minTc: lastTc - 30000 }); markJump(); }
+    if (c.damagedAt >= 0) { n = await searchCluster(reader, c.damagedAt + 1, { gaps, minTc: lastTc - 30000 }, pause); markJump(); }
     else n = c.end;
     if (n >= 0 && n < reader.size) {
       const b = reader.get(n, 4);
       if (b.length === 4 && b.readUInt32BE(0) !== ID.Cluster) {
-        const m = findCluster(reader, n, { gaps, minTc: lastTc - 30000 });
+        const m = await searchCluster(reader, n, { gaps, minTc: lastTc - 30000 }, pause);
         if (m !== n) markJump();
         n = m;
       }
@@ -359,27 +361,40 @@ function sampleTracks(reader, firstPos, { gaps = [], hr, maxPos = Infinity, limi
   };
   // Phase A: full reads of the first ~64 MB
   while (pos >= 0 && pos < reader.size && pos - firstPos < fullBytes) {
+    await pause();
     const c = readCluster(reader, pos, null);
-    if (!c) { pos = findCluster(reader, pos + 1, { gaps, minTc: lastTc - 30000 }); markJump(); continue; }
+    if (!c) { pos = await searchCluster(reader, pos + 1, { gaps, minTc: lastTc - 30000 }, pause); markJump(); continue; }
     take(c, (it) => Buffer.from(c.buf.subarray(it.payloadStart, it.payloadEnd)));
-    pos = next(c);
+    pos = await next(c);
   }
   // Phase B: header walk; payloads fetched only for tracks that still need samples
   if (hr) {
     while (pos >= 0 && pos < reader.size && pos < maxPos && !done()) {
+      await pause();
       const c = scanClusterLight(hr, pos);
       if (!c || c.unknownSize) {
         const f = readCluster(reader, pos, null);
-        if (!f) { pos = findCluster(reader, pos + 1, { gaps, minTc: lastTc - 30000 }); markJump(); continue; }
+        if (!f) { pos = await searchCluster(reader, pos + 1, { gaps, minTc: lastTc - 30000 }, pause); markJump(); continue; }
         take(f, (it) => Buffer.from(f.buf.subarray(it.payloadStart, it.payloadEnd)));
-        pos = next(f); continue;
+        pos = await next(f); continue;
       }
       take(c, (it, len) => Buffer.from(hr.get(c.dataStart + it.payloadStart, len)));
-      pos = next(c);
+      pos = await next(c);
     }
   }
   for (const t of tracks.values()) { if (t.seg.length > t.best.length) t.best = t.seg; t.run = t.best; delete t.seg; delete t.best; }
   return tracks;
+}
+
+/** findCluster in stretches of 64 MB, so Cancel is heard during a long search. Same answer as one long search. */
+const SEARCH_STEP = 64 << 20;
+async function searchCluster(reader, from, opts, pause) {
+  const stop = Math.min(reader.size, opts.limit === undefined ? Infinity : opts.limit);
+  for (let p = from; ; p += SEARCH_STEP - 3) {                       // 3 bytes of overlap: a cluster mark can lie across the edge
+    const at = findCluster(reader, p, { ...opts, limit: Math.min(stop, p + SEARCH_STEP) });
+    if (at >= 0 || p + SEARCH_STEP >= stop) return at;
+    await pause();
+  }
 }
 
 // ------------------------------------------------------------------ shared header builder
@@ -488,9 +503,9 @@ async function writeSalvaged(reader, outPath, opts) {
     const { cues, damage } = S; const segStart = S.hdr.segStart;
     const gaps = opts.gaps || [];
     const maxTcJump = 600e9 / ts, maxTcBack = 30e9 / ts;
-    let lastReport = 0;
+    let lastReport = 0; const pause = makePause(opts.signal);
     while (S.pos >= 0 && S.pos < reader.size) {
-      if (opts.signal && opts.signal.aborted) throw new Error('Cancelled');
+      await pause();
       if (opts.timeBudgetMs && Date.now() - t0 > opts.timeBudgetMs) {
         await out.close(); S.outPos = out.pos;
         return { paused: true, state: S, progress: S.pos / reader.size };
@@ -510,7 +525,7 @@ async function writeSalvaged(reader, outPath, opts) {
         if (idr && sz && sz[0] !== E.UNKNOWN && TOP_LEVEL.has(idr[0]) && idr[0] !== ID.Cluster && pos + idr[1] + sz[1] + sz[0] <= reader.size) {
           S.pos = pos + idr[1] + sz[1] + sz[0]; continue;
         }
-        const nxt = findCluster(reader, pos + 1, { gaps, knownTracks: known, minTc: S.lastTc === -Infinity ? -Infinity : S.lastTc - maxTcBack, maxTc: S.lastTc === -Infinity ? Infinity : S.lastTc + maxTcJump });
+        const nxt = await searchCluster(reader, pos + 1, { gaps, knownTracks: known, minTc: S.lastTc === -Infinity ? -Infinity : S.lastTc - maxTcBack, maxTc: S.lastTc === -Infinity ? Infinity : S.lastTc + maxTcJump }, pause);
         if (nxt < 0) { if (reader.size - pos > 64 * 1024) damage.push({ at: pos, bytes: reader.size - pos, tcFrom: S.lastTc, tcTo: null }); break; }
         if (nxt - pos > 4096) { damage.push({ at: pos, bytes: nxt - pos, tcFrom: S.lastTc, tcTo: null }); S.needKey = true; }
         S.pos = nxt; continue;
@@ -537,7 +552,7 @@ async function writeSalvaged(reader, outPath, opts) {
       }
       S.lastTc = Math.max(S.lastTc, c.tc);
       if (c.damagedAt >= 0) {
-        const nxt = findCluster(reader, c.damagedAt, { gaps, knownTracks: known, minTc: c.tc - maxTcBack, maxTc: c.tc + maxTcJump });
+        const nxt = await searchCluster(reader, c.damagedAt, { gaps, knownTracks: known, minTc: c.tc - maxTcBack, maxTc: c.tc + maxTcJump }, pause);
         damage.push({ at: c.damagedAt, bytes: (nxt < 0 ? reader.size : nxt) - c.damagedAt, tcFrom: c.tc, tcTo: null });
         S.needKey = true;
         if (nxt < 0) break;
@@ -578,11 +593,10 @@ async function planInPlace(path, opts) {
   const edits = { ids: [], sizes: [], voids: [] };
   const clusters = []; const damage = [];
   const maxTcJump = 600e9 / ts, maxTcBack = 30e9 / ts;
-  let pos = opts.firstClusterPos, tailStart = opts.firstClusterPos, nBlocks = 0, nDropped = 0, lastReport = 0, lastYield = Date.now();
+  let pos = opts.firstClusterPos, tailStart = opts.firstClusterPos, nBlocks = 0, nDropped = 0, lastReport = 0; const pause = makePause(opts.signal);
   try {
     while (pos >= 0 && pos < hr.size) {
-      if (opts.signal && opts.signal.aborted) throw new Error('Cancelled');
-      if (Date.now() - lastYield > 100) { await new Promise(r => setImmediate(r)); lastYield = Date.now(); }
+      await pause();
       const c = scanClusterLight(hr, pos);
       if (c && c.unknownSize) return { ok: false, reason: 'the file uses unknown-size (live-stream) clusters' };
       if (!c || c.tc < S.lastTc - maxTcBack || (S.lastTc > -Infinity && c.tc > S.lastTc + maxTcJump)) {
@@ -593,7 +607,7 @@ async function planInPlace(path, opts) {
           nxt = pos + idr[1] + sz[1] + sz[0];
           if (idr[0] !== ID.Void) edits.voids.push([pos, nxt - pos]); // stale Cues/SeekHead/Tags would point at old offsets
         } else {
-          nxt = findCluster(hr, pos + 1, { gaps, minTc: S.lastTc === -Infinity ? -Infinity : S.lastTc - maxTcBack, maxTc: S.lastTc === -Infinity ? Infinity : S.lastTc + maxTcJump });
+          nxt = await searchCluster(hr, pos + 1, { gaps, minTc: S.lastTc === -Infinity ? -Infinity : S.lastTc - maxTcBack, maxTc: S.lastTc === -Infinity ? Infinity : S.lastTc + maxTcJump }, pause);
           if (nxt < 0) break; // everything from here on is the tail
           edits.voids.push([pos, nxt - pos]);
           if (nxt - pos > 4096) { damage.push({ at: pos, bytes: nxt - pos, tcFrom: S.lastTc, tcTo: null }); S.needKey = true; }
@@ -615,7 +629,7 @@ async function planInPlace(path, opts) {
       if (c.damagedAt >= 0) {
         edits.sizes.push({ at: c.sizeAt, width: c.sizeWidth, value: c.damagedAt - c.dataStart });
         if (c.crc.length) for (const crc of c.crc) edits.ids.push(crc);
-        const nxt = findCluster(hr, c.damagedAt, { gaps, minTc: c.tc - maxTcBack, maxTc: c.tc + maxTcJump });
+        const nxt = await searchCluster(hr, c.damagedAt, { gaps, minTc: c.tc - maxTcBack, maxTc: c.tc + maxTcJump }, pause);
         damage.push({ at: c.damagedAt, bytes: (nxt < 0 ? hr.size : nxt) - c.damagedAt, tcFrom: c.tc, tcTo: null });
         S.needKey = true;
         tailStart = c.damagedAt;
@@ -753,5 +767,5 @@ function untouchedHash(fd, recs, size) {
   return h.digest();
 }
 
-module.exports = { readHeader, readCluster, scanClusterLight, findCluster, sampleTracks, writeSalvaged, planInPlace, applyInPlace, undoInPlace,
+module.exports = { readHeader, readCluster, scanClusterLight, findCluster, searchCluster, sampleTracks, writeSalvaged, planInPlace, applyInPlace, undoInPlace,
   buildHeader, buildCues, splitLaces, parseTracks, buildTracks };

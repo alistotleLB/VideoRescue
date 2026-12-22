@@ -20,7 +20,7 @@ Keep this file current in the same commit as the code. It says how things fit.
 | `build/` | Installer look: `installer.nsh` (pages, colours, words), the icon and the artwork. |
 | `scripts/build.cjs`, `scripts/publish.cjs` | Build into `release/` and check the result; publish a GitHub release. |
 | `tools/` | `installer-art.*` (draws the installer pictures), `installer-check.ps1` (clicks through an installer on a hidden desktop), `readme-shots.cjs` (README screenshots). |
-| `tests/run.js` | 84 engine tests (G8: holes in big files; G1-G7: several microphones, interrupted Undo, names that are taken, files that change, a crashed checker, unfinished MP4, HEVC with a sample clip; N1-N11: rebuild without a sample clip, on camera-style fixtures from `tests/fixtures.js`; N7-N9 the sound; N10-N11 every picture equals the original). Uses the bundled ffmpeg for the engine, like the app. Never start two runs at once: each one deletes the shared temporary folder when it ends. |
+| `tests/run.js` | 92 engine tests (G9: Cancel; G8: holes in big files; G1-G7: several microphones, interrupted Undo, names that are taken, files that change, a crashed checker, unfinished MP4, HEVC with a sample clip; N1-N11: rebuild without a sample clip, on camera-style fixtures from `tests/fixtures.js`; N7-N9 the sound; N10-N11 every picture equals the original). Uses the bundled ffmpeg for the engine, like the app. Never start two runs at once: each one deletes the shared temporary folder when it ends. |
 | `tests/ui.js` | UI checks against the real app, run quietly. `--built` uses `release/win-unpacked`. |
 
 The app code is plain JavaScript in `resources/app`; there is no bundler. `npm run dist` packs it (as `app.asar`) with Electron 38 and the bundled FFmpeg into `release/`: the installer, the portable exe and `win-unpacked`. How to build, test and release: [DEVELOPING.md](DEVELOPING.md).
@@ -35,6 +35,9 @@ The app code is plain JavaScript in `resources/app`; there is no bundler. `npm r
 
 ## Rules that break things when missed
 
+- **Cancel reaches every ffmpeg.** `analyze` and `repair` run inside `ff.withSignal(signal, …)`, and `ff.run` picks that signal up by itself, so new ffmpeg calls need nothing extra. Code that treats a failed run as "wrong guess" also swallows the cancel, so the job checks `signal.aborted` once more at its end. The last check in `repair` sits right before the copy gets its final name.
+- **Long loops let go.** A Cancel message only arrives when the engine stops working for a moment. A loop that reads or searches on its own calls `await pause()` (`ff.makePause`), long cluster searches go through `mkv.searchCluster`, and `pause(true)` comes right before a step that can't be stopped (patching in place, giving the copy its name).
+- **The save folder starts from `report.besideOriginal`,** the name next to the original, never from `report.output`, which may already point into the usual save folder.
 - **Cancel is not an error.** Electron wraps engine errors as `Error invoking remote method 'engine': Error: …`. Always test with `isCancel(e)` / `rawMsg(e)`, never `e.message` directly.
 - **Dialogs are the app's own.** `ask()` for questions and messages, `openModal()` / `closeModal()` for everything else. They make the rest of the window `inert`, move the keyboard in, and give it back. No `alert`, `confirm`, `dialog.showMessageBox` or new Windows message boxes. Windows file pickers are the only exception. (The finish notification is still a Windows one, with an off switch in Settings.)
 - **Closing while busy** goes main → page (`confirm-close`) → `ask()` → main (`close-confirmed`). If the page has crashed or hung, main closes without asking. Undo counts as busy (`state.phase = 'undo'`).

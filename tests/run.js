@@ -727,6 +727,66 @@ test('G8: footage that survived between two holes is kept in a big file', async 
   }
   assert(kept.quick === kept.full, `${kept.full - kept.quick} pictures lost: ${kept.quick} kept, ${kept.full} survived`);
 });
+const recoveries = [['MKV that lost its start (H.264)', () => fx.fresh('hdrlost'), {}], ['MP4 without an index, no sample clip (H.264)', () => fx.fresh('mp4-noindex'), { noSample: true }],
+  ['phone MOV, no sample clip (HEVC)', () => fx.freshCameraCut('hevc-aac-phone').cut, { noSample: true }]];
+for (const [name, file, opts] of recoveries) test(`G9: Cancel stops the search for picture settings at once: ${name}`, async () => {
+  for (const wait of [0, 300, 900]) {                                  // early, in the middle, late
+    const f = file(), ac = new AbortController(); let at = 0, armed = false, more = 0; const real = ff.run;
+    ff.run = (a, o) => { if (at) more++; else if (!armed && a.includes('-f') && a.some(x => /^(h264|hevc)$/.test(x))) { armed = true; setTimeout(() => { at = Date.now(); ac.abort(); }, wait); } return real(a, o); };
+    let err = null, took; try { await R.analyze(f, { ...opts, signal: ac.signal }); } catch (e) { err = e; } finally { took = Date.now() - at; ff.run = real; }
+    if (!at) continue;                                                 // finished before Cancel
+    assert(err && err.message === 'Cancelled', `after ${wait} ms: ${err ? 'ended with "' + err.message.slice(0, 120) + '"' : 'Cancel was ignored'}`);
+    assert(took < 1000, `after ${wait} ms: took ${took} ms and ${more} more ffmpeg starts`);
+    assert(!leftovers(path.dirname(f)).length, 'files left: ' + leftovers(path.dirname(f)));
+  }
+});
+test('G9: Cancel in the last moment of a repair still counts, and leaves no file behind', async () => {
+  const f = fx.fresh('holes'); const rep = await R.analyze(f, {});
+  const ac = new AbortController(); let hit = false;
+  const emit = e => { if (e.type === 'log' && /^Recovered timeline/.test(e.msg)) { hit = true; setImmediate(() => ac.abort()); } };   // everything is written, only the final name is missing
+  await rejects(R.repair(rep, { emit, signal: ac.signal }), /^Cancelled$/, 'cancelled in the last moment');
+  assert(hit && !exists(rep.output) && !leftovers(path.dirname(f)).length, 'files left: ' + fs.readdirSync(path.dirname(f)));
+});
+test('G9: Cancel while an in-place repair is being planned leaves the file as it was', async () => {
+  const f = fx.fresh('holes'), before = md5(f), rep = await R.analyze(f, {});
+  const ac = new AbortController(); let hit = false;
+  const emit = e => { if (e.type === 'phase' && e.label === 'Repairing in place') { hit = true; setTimeout(() => ac.abort(), 0); } };
+  await rejects(R.repair(rep, { mode: 'inplace', emit, signal: ac.signal }), /^Cancelled$/, 'cancelled while planning');
+  assert(hit && md5(f) === before && !exists(f + '.vrundo'), 'the file or its folder changed');
+  const res = await R.repair(rep, { mode: 'inplace' });                 // and the same check still works for a new attempt
+  assert(res.inPlace && exists(f + '.vrundo'), 'a new attempt did not work');
+});
+test('G9: Cancel is heard during a long search through damaged data', async () => {
+  const junk = Buffer.alloc(32 << 20, 0x55), ac = new AbortController(); let at = 0;
+  setTimeout(() => { at = Date.now(); ac.abort(); }, 50);
+  await rejects(MKV.searchCluster({ size: 200 * 2 ** 30, get: (p, n) => junk.subarray(0, n) }, 0, {}, ff.makePause(ac.signal)), /^Cancelled$/, 'long search');
+  assert(at && Date.now() - at < 1000, `took ${Date.now() - at} ms`);
+});
+test('G9: a search in stretches finds the same cluster, also across the edge of two stretches', async () => {
+  const data = fs.readFileSync(path.join(fx.DIR, 'clean.mkv')), real = new E.FileReader(path.join(fx.DIR, 'clean.mkv'));
+  const c0 = MKV.findCluster(real, 0, {}); real.close(); const tail = data.subarray(c0);
+  for (const shift of [-5, -4, -3, -2, -1, 0, 1]) {
+    const start = (64 << 20) + shift;                                   // the cluster begins this many bytes from the edge
+    const reader = { size: start + tail.length, get: (p, n) => { n = Math.max(0, Math.min(n, start + tail.length - p)); const b = Buffer.alloc(n, 0x55); if (p + n > start) tail.copy(b, Math.max(0, start - p), Math.max(0, p - start), p + n - start); return b; } };
+    const got = await MKV.searchCluster(reader, 0, {}, async () => {}), want = MKV.findCluster(reader, 0, {});
+    assert(got === start && want === start, `shift ${shift}: ${got} and ${want}, expected ${start}`);
+  }
+});
+test('G9: a long run of pictures read in parts is the same as read in one go', async () => {
+  const mp4 = require(path.join(APP, 'engine', 'mp4')), nr = require(path.join(APP, 'engine', 'mp4noref')), { HeaderReader } = require(path.join(APP, 'engine', 'io'));
+  const f = path.join(path.dirname(fx.fresh('holes')), 'picture only.mp4');   // no sound: every picture follows the one before
+  await ff.run(['-v', 'error', '-i', path.join(fx.DIR, 'clean.mkv'), '-map', '0:v:0', '-c', 'copy', f]);
+  let r = new E.FileReader(f), md; try { md = mp4.topLevel(r).find(b => b.type === 'mdat'); } finally { r.close(); }
+  const hr = new HeaderReader(f), vc = nr.genericVc('h264'), end = Math.min(md.end, r.size);
+  try {
+    const whole = mp4.readVideoRun(hr, md.dataStart, end, vc, 4 << 20, Infinity, 1); assert(whole && whole.aus.length > 60, 'the sample has no long run');
+    for (const batch of [1, 7, 64]) {
+      const aus = []; let pos = md.dataStart, more = false, parts = 0;
+      do { const p = mp4.readVideoRun(hr, pos, end, vc, 4 << 20, Infinity, more ? 0 : 1, batch); parts++; aus.push(...p.aus); pos = p.end; more = p.more; } while (more);
+      assert(parts > (batch < 64 ? 5 : 0) && pos === whole.end && JSON.stringify(aus) === JSON.stringify(whole.aus), `parts of ${batch}: ${aus.length} of ${whole.aus.length} pictures`);
+    }
+  } finally { hr.close(); }
+});
 
 // ---------------------------------------------------------------- runner
 (async () => {

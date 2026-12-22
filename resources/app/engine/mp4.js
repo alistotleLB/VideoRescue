@@ -12,6 +12,7 @@ const fs = require('fs');
 const crypto = require('crypto');
 const E = require('./ebml');
 const { ID } = E;
+const ff = require('./ffmpeg');
 const { HeaderReader, PrefetchReader, StagedWriter } = require('./io');
 const { buildHeader, buildCues } = require('./mkv');
 const { BitReader, unescapeRbsp } = require('./h264');
@@ -445,7 +446,8 @@ function nalSane(hr, pos, len, deep) {
   return ok;
 }
 
-function readVideoRun(hr, pos, end, vc, maxNal, maxAus = Infinity, deepAus = 0) {
+/** `batch`: hand a long run back in parts (`more` is set, `end` is where the next part starts), so a caller can hear Cancel in between. */
+function readVideoRun(hr, pos, end, vc, maxNal, maxAus = Infinity, deepAus = 0, batch = Infinity) {
   const aus = []; let cur = null; let p = pos;
   const L = vc.L;
   while (p + L + vc.hdrLen <= end && aus.length < maxAus) {
@@ -458,7 +460,11 @@ function readVideoRun(hr, pos, end, vc, maxNal, maxAus = Infinity, deepAus = 0) 
       // slice sanity: slice_type ue must be 0..9 and pps_id small
       try { const r = new BitReader(unescapeRbsp(nal, 1, 16)); r.ue(); if (r.ue() > 9 || r.ue() > 255) break; } catch (_) { break; }
     }
-    if (!cur || vc.startsAU(nal, cur.hasSlice)) { if (cur) aus.push(cur); cur = { pos: p, size: 0, types: [], hasSlice: false, firstSlicePos: -1 }; }
+    if (!cur || vc.startsAU(nal, cur.hasSlice)) {
+      if (cur) aus.push(cur);
+      if (aus.length >= batch && aus.some(a => a.hasSlice)) return { aus: aus.filter(a => a.hasSlice), end: p, more: true };
+      cur = { pos: p, size: 0, types: [], hasSlice: false, firstSlicePos: -1 };
+    }
     if (vc.isSlice(nal) && !cur.hasSlice) {
       if (!vc.plausibleFirstSlice(nal)) { cur = null; break; }   // not a real picture start: the run ends here
       cur.hasSlice = true; cur.firstSlicePos = p + L;
@@ -490,7 +496,7 @@ async function walkMdat(file, start, end, model, { onProgress, signal } = {}) {
     const others = model.ref.tracks.filter(t => t.id !== vt.id);
     const video = []; const chunks = {}; for (const t of others) chunks[t.id] = [];
     const skipped = [];
-    let pos = start, lastReport = 0, lastYield = Date.now();
+    let pos = start, lastReport = 0, more = false; const pause = ff.makePause(signal);
     const seqs = model.layout.sequences.length ? model.layout.sequences : [{ tracks: others.filter(t => t.kind === 'audio').map(t => t.id), n: 1 }];
     const patterns = model.layout.patterns, clock = {};
     if (patterns) for (const t of others) if (t.kind === 'audio') clock[t.id] = 0;
@@ -534,9 +540,10 @@ async function walkMdat(file, start, end, model, { onProgress, signal } = {}) {
       skipped.push({ pos: a, size: len, reason: 'unassigned' });
     };
     while (pos < end) {
-      if (signal && signal.aborted) throw new Error('Cancelled');
-      if (Date.now() - lastYield > 100) { await new Promise(r => setImmediate(r)); lastYield = Date.now(); }
-      const run = readVideoRun(hr, pos, end, vc, maxNal, Infinity, 1);
+      await pause();
+      if (onProgress && pos - lastReport > 16 << 20) { lastReport = pos; onProgress((pos - start) / (end - start), { frames: video.length }); }
+      const run = readVideoRun(hr, pos, end, vc, maxNal, Infinity, more ? 0 : 1, 64);
+      more = !!(run && run.more);
       if (run) {
         for (const au of run.aus) video.push(au);
         pos = run.end;
@@ -562,7 +569,8 @@ async function walkMdat(file, start, end, model, { onProgress, signal } = {}) {
       }
       if (q < 0) {
         const step = st0;
-        for (let c = pos + step; c < stop; c += step) {
+        for (let c = pos + step, i = 1; c < stop; c += step, i++) {
+          if (!(i & 0xFFFF)) await pause();
           const h = hr.get(c, vc.L + 2);
           if (h.length < vc.L + 2) break;
           let len = 0; for (let i = 0; i < vc.L; i++) len = len * 256 + h[i];
@@ -573,7 +581,6 @@ async function walkMdat(file, start, end, model, { onProgress, signal } = {}) {
       if (q < 0) { if (end - pos > 1024) skipped.push({ pos, size: end - pos, reason: 'tail' }); assignRegion(pos, Math.min(end, pos + (patterns ? patterns.max : (model.layout.stats[seqs[0].tracks[0]] || {}).max || 0)), true); break; }
       assignRegion(pos, q);
       pos = q;
-      if (onProgress && pos - lastReport > 16 << 20) { lastReport = pos; onProgress((pos - start) / (end - start), { frames: video.length }); }
     }
     if (onProgress) onProgress(1, { frames: video.length });
     return { video, chunks, skipped, readBytes: hr.bytesRead };

@@ -1,7 +1,7 @@
 {
   "name": "videorescue",
   "productName": "VideoRescue",
-  "version": "3.4.3",
+  "version": "3.4.4",
   "description": "Repairs damaged and unfinished video files.",
   "main": "main.js",
   "author": "Ali Chehade Farhat",

@@ -395,18 +395,21 @@ async function mapVideoOnly(file, mdat, vc, inGap, { onProgress, signal, quick }
       }
       return best;
     };
-    while (pos < mdat.end && video.length < maxAus) {
+    let more = false;                                                       // in the middle of a run that is read in parts
+    while (pos < mdat.end && (video.length < maxAus || more)) {
       if (signal && signal.aborted) throw new Error('Cancelled');
       if (Date.now() - lastT > 100) { await sleep0(); lastT = Date.now(); if (onProgress && sig) onProgress((pos - mdat.start) / (mdat.end - mdat.start), { frames: video.length }); }
-      let r = mp4.readVideoRun(hr, pos, mdat.end, vc, maxNal(), Infinity, 1);
+      let r = mp4.readVideoRun(hr, pos, mdat.end, vc, maxNal(), Infinity, more ? 0 : 1, 64);
+      more = !!(r && r.more);
       // the first picture may be very big (high-bitrate intra cameras): allowed for the first frame only
       if (!r && !video.length) r = mp4.readVideoRun(hr, pos, mdat.end, vc, 64 << 20, 1, 1);
       if (r) {
         r.aus.forEach(au => { au.fsp = au.firstSlicePos; });
         let k = 0; while (k < r.aus.length && fits(sig, r.aus[k])) k++;     // a run ends where the frames stop looking like this video
+        if (k < r.aus.length) more = false;
         if (k > 0) {
           r.aus.slice(0, k).forEach((au, i) => { au.anchor = null; au.loss = i === 0 && lossNext; video.push(au); if (au.size > biggest) biggest = au.size; });
-          const last = r.aus[k - 1]; pos = last.pos + last.size; lossNext = false; continue;
+          const last = r.aus[k - 1]; pos = more ? r.end : last.pos + last.size; lossNext = false; continue;
         }
       }
       let q = sig && recentGaps.length >= 3 ? guessStart(pos) : -1;
@@ -936,6 +939,11 @@ async function write(a, outPath, { onProgress, signal, maxBytes = Infinity, maxS
       if (Date.now() - lastT > 250) { lastT = Date.now(); if (onProgress) onProgress(Math.min(1, (e.pos - a.mdat.start) / Math.min(a.mdat.end - a.mdat.start, maxBytes)), { frames: n }); }
     }
     await flush();
+  } catch (e) {
+    onAbort();                                  // let ffmpeg close the output first, or it can't be deleted
+    await Promise.race([done, new Promise(r => setTimeout(r, 5000).unref())]);
+    if (signal) signal.removeEventListener('abort', onAbort);
+    throw e;
   } finally {
     fs.closeSync(fd);
     try { proc.stdin.end(); } catch (_) { /* */ }

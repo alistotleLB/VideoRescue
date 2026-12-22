@@ -139,6 +139,18 @@ check('cancel', async t => {
   await a.shot('12-after-cancel');
 });
 
+check('cancel-last-moment', async t => {
+  const a = await launch(); t.app = a;
+  await a.open(fx.fresh('holes', null, 'Harbour interview - camera A.mkv'));
+  // Cancel is pressed the moment the page hears that everything is written: before the final name, or between the repair and the check
+  await a.ev(`new MutationObserver((m, o) => { if (/Recovered timeline/.test(document.getElementById('log').textContent)) { o.disconnect(); document.getElementById('cancelBtn').click(); } }).observe(document.getElementById('log'), { childList: true, subtree: true }); void runRepair()`);
+  await sleep(300); await a.waitFor('!state.busy', 60000); await sleep(300);
+  const text = await a.text(), log = await a.ev(`document.getElementById('log').textContent`);
+  t.ok(/Cancelling/.test(log), 'Cancel was pressed');
+  t.ok(/Repair cancelled\./.test(text) || /The check was cancelled/.test(text), 'the page says that it was cancelled: ' + await a.ev(`document.getElementById('progLine').textContent`));
+  t.ok(!/points decode without errors/.test(log), 'the check does not run to its end');
+});
+
 check('error-missing-file', async t => {
   const a = await launch(); t.app = a;
   await a.open(path.join(fx.DIR, 'run', 'nowhere', 'Deleted clip.mkv'));
@@ -330,6 +342,61 @@ check('output-name-taken', async t => {
   await a.ev(`document.getElementById('againBtn').click(); setOutput(${JSON.stringify(taken)}, true)`);
   await a.repair();
   t.ok(await a.ev('state.lastOutput') === taken && fs.statSync(taken).size > 1 << 20, 'a replacement the user agreed to is made');
+});
+
+check('cancel-before-the-check', async t => {
+  const a = await launch(); t.app = a;
+  const f = fx.fresh('holes', null, 'Harbour interview - camera A.mkv'); await a.open(f);
+  await a.ev('void runRepair(); state.cancelAsked = true');            // Cancel that reached the engine only after the copy was finished
+  await sleep(300); await a.waitFor('!state.busy', 60000); await sleep(300);
+  const cls = id => a.ev(`document.getElementById('step-${id}').className`);
+  t.ok(/done/.test(await cls('repair')), 'the repair step keeps its tick: ' + await cls('repair'));
+  t.ok(/cancelled/.test(await cls('verify')), 'the check step says cancelled: ' + await cls('verify'));
+  t.ok(fs.existsSync(await a.ev('state.lastOutput')) && /The check was cancelled/.test(await a.text()), 'the copy is kept and the page says it was not checked');
+  t.ok(!/points decode without errors/.test(await a.ev(`document.getElementById('log').textContent`)), 'the check never started');
+  await a.shot('43-cancel-before-the-check');
+});
+
+check('save-folder-while-busy', async t => {
+  const folder = path.join(fx.DIR, 'run', 'Repaired videos ' + Date.now()); fs.mkdirSync(folder, { recursive: true });
+  const a = await launch({ settings: { outputFolder: folder } }); t.app = a;
+  const f = fx.freshBig('Harbour interview - camera A.mkv', [[100 << 20, 101 << 20], [180 << 20, 182 << 20]]); await a.open(f);
+  t.ok(path.dirname(await a.ev('state.output')) === folder, 'the usual folder is used');
+  await a.ev(`void runRepair(); document.querySelector('#outPref [data-v=same]').click(); setTimeout(() => document.getElementById('cancelBtn').click(), 5)`);
+  await sleep(300); await a.waitFor('!state.busy', 60000); await sleep(400);
+  t.ok(path.dirname(await a.ev('state.output')) === path.dirname(f), 'a change made during a repair counts for the next copy: ' + await a.ev('state.output'));
+});
+
+check('save-folder-switch-back', async t => {
+  const folder = path.join(fx.DIR, 'run', 'Repaired videos ' + Date.now()); fs.mkdirSync(folder, { recursive: true });
+  const a = await launch({ settings: { outputFolder: folder } }); t.app = a;
+  const f = fx.fresh('holes', null, 'Harbour interview - camera A.mkv'), beside = path.join(path.dirname(f), 'Harbour interview - camera A.repaired.mkv');
+  fs.writeFileSync(path.join(folder, path.basename(beside)), 'an earlier repair');
+  await a.open(f); const inFolder = path.join(folder, 'Harbour interview - camera A.repaired (2).mkv');
+  t.ok(await a.ev('state.output') === inFolder, 'the usual folder is used, with a free name: ' + await a.ev('state.output'));
+  await a.ev(`document.getElementById('settingsBtn').click(); document.querySelector('#outPref [data-v=same]').click()`); await sleep(300);
+  t.ok(await a.ev('state.output') === beside, '"Next to the original" goes back to the original’s folder: ' + await a.ev('state.output'));
+  await a.ev(`document.getElementById('closeSettings').click()`); await sleep(150);
+  t.ok((await a.ev(`document.querySelector('.out-dir').title || document.querySelector('.out-dir').textContent`)).includes(path.basename(path.dirname(f))), 'the page shows that folder');
+  await a.repair();
+  t.ok(fs.existsSync(beside) && !fs.existsSync(inFolder), 'the copy is saved next to the original');
+});
+
+check('save-folder-reset', async t => {
+  const folder = path.join(fx.DIR, 'run', 'Repaired videos ' + Date.now()); fs.mkdirSync(folder, { recursive: true });
+  const a = await launch({ settings: { outputFolder: folder } }); t.app = a;
+  const f = fx.fresh('holes', null, 'Harbour interview - camera A.mkv'); await a.open(f);
+  await a.ev(`document.getElementById('settingsBtn').click(); document.getElementById('resetSettings').click()`); await sleep(200);
+  await a.ev(`[...document.querySelectorAll('.modal-back:not(.hidden) button')].filter(b => b.textContent.trim() === 'Reset').pop().click()`); await sleep(400);
+  t.ok(path.dirname(await a.ev('state.output')) === path.dirname(f), 'Reset goes back to the original’s folder: ' + await a.ev('state.output'));
+  // the same after a finished repair
+  await a.ev(`document.getElementById('closeSettings').click()`);
+  await a.ev(`vr.setSettings({ outputFolder: ${JSON.stringify(folder)} }).then(s => { SET = s; return applySaveFolder(); })`); await sleep(200);
+  await a.repair(); t.ok(path.dirname(await a.ev('state.lastOutput')) === folder, 'the first copy is in the usual folder');
+  await a.ev(`document.getElementById('settingsBtn').click(); document.getElementById('resetSettings').click()`); await sleep(200);
+  await a.ev(`[...document.querySelectorAll('.modal-back:not(.hidden) button')].filter(b => b.textContent.trim() === 'Reset').pop().click()`); await sleep(400);
+  await a.ev(`document.getElementById('closeSettings').click(); document.getElementById('againBtn').click()`); await sleep(150);
+  await a.repair(); t.ok(path.dirname(await a.ev('state.lastOutput')) === path.dirname(f), 'after Reset, the next copy is next to the original: ' + await a.ev('state.lastOutput'));
 });
 
 check('save-folder-missing', async t => {
@@ -632,7 +699,7 @@ async function main() {
   const queue = todo.slice();
   const worker = async () => { while (queue.length) await runOne(queue.shift()); };
   await Promise.all([worker(), worker(), worker()]);
-  await sleep(300); watcher.kill(); markBuilt(false);
+  await sleep(300); const gone = new Promise(r => { watcher.once('exit', r); setTimeout(r, 3000); }); watcher.kill(); await gone; markBuilt(false);   // its log stays locked until it has ended
   const seen = new Set(fs.readFileSync(fgLog, 'utf8').split(/\r?\n/).filter(Boolean).map(Number));
   const front = pids.filter(p => seen.has(p));
   if (front.length) { failed++; console.log('FAIL  quiet: a test window came to the front (' + front.join(', ') + ')'); } else console.log(`ok    quiet: no test window came to the front (${seen.size ? 'watched' : 'not watched'})`);

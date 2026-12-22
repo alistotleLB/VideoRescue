@@ -2,6 +2,8 @@
 const { spawn, spawnSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
+const { AsyncLocalStorage } = require('async_hooks');
+const { setMaxListeners } = require('events');
 
 let FFMPEG = null;
 
@@ -23,12 +25,20 @@ function findFfmpeg(extraDirs = []) {
 function setFfmpeg(p) { FFMPEG = p; }
 
 /**
+ * Runs a whole job so that Cancel reaches every ffmpeg started inside it, however deep, without handing `signal` down
+ * through each function: the search for picture settings starts hundreds of them. Code that treats a failed run as "that
+ * guess was wrong" also swallows the cancel, so the job itself must check `signal.aborted` when it ends.
+ */
+const jobSignal = new AsyncLocalStorage();
+function withSignal(signal, job) { if (signal) setMaxListeners(0, signal); return jobSignal.run(signal, job); }
+
+/**
  * Run ffmpeg. `input` (Buffer) is piped to stdin. Returns {code, stderr, stdout(Buffer|null)}.
  * onStdout(chunk) lets callers stream large raw output instead of buffering it.
  * Rejects with 'Cancelled' when `signal` fires and on timeout — unless `softTimeout` (decode
  * experiments, where a stuck decoder simply counts as a failed attempt; result has timedOut: true).
  */
-function run(args, { input, wantStdout = false, onStdout, timeoutMs = 120000, signal, softTimeout = false } = {}) {
+function run(args, { input, wantStdout = false, onStdout, timeoutMs = 120000, signal = jobSignal.getStore(), softTimeout = false } = {}) {
   const exe = findFfmpeg();
   if (!exe) return Promise.reject(new Error('ffmpeg not found'));
   if (signal && signal.aborted) return Promise.reject(cancelled());
@@ -58,6 +68,19 @@ function run(args, { input, wantStdout = false, onStdout, timeoutMs = 120000, si
   });
 }
 
+/**
+ * For long loops that read or search without waiting for anything: a Cancel only arrives when the loop lets go. `await pause()`
+ * does that about every 100 ms and stops the job when Cancel came in; `pause(true)` always looks (before a step that can't be stopped).
+ */
+function makePause(signal) {
+  let last = Date.now();
+  return async now => {
+    if (now) await new Promise(r => setTimeout(r, 1));      // a full turn: setImmediate alone can run before waiting messages are read
+    if (now || Date.now() - last > 100) { await new Promise(r => setImmediate(r)); last = Date.now(); }
+    if (signal && signal.aborted) throw cancelled();
+  };
+}
+
 function cancelled() { const e = new Error('Cancelled'); e.cancelled = true; return e; }
 
 /** ffmpeg's words for "the output could not be written" (as opposed to damage in the input, which a salvage expects). */
@@ -71,4 +94,4 @@ function writeError(stderr, what) {
   return new Error(`${what}${tail ? ': ' + tail : ''}`);
 }
 
-module.exports = { findFfmpeg, setFfmpeg, run, cancelled, writeFailed, writeError };
+module.exports = { findFfmpeg, setFfmpeg, run, withSignal, makePause, cancelled, writeFailed, writeError };
