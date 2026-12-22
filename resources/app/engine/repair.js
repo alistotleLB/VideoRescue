@@ -70,6 +70,29 @@ function samePath(a, b) {
   const n = p => { const r = path.resolve(p); return process.platform === 'win32' ? r.toLowerCase() : r; };
   return n(a) === n(b);
 }
+/** "movie.mkv" → "movie.mkv", "movie (2).mkv", "movie (3).mkv"… */
+function numbered(p, i) { const ext = path.extname(p); return i < 2 ? p : `${p.slice(0, p.length - ext.length)} (${i})${ext}`; }
+/** Takes the first free name by creating it empty, so nothing that already exists (or arrives now) is ever written over. */
+function takeFreeName(p) {
+  for (let i = 1; ; i++) {
+    const name = numbered(p, i);
+    try { fs.closeSync(fs.openSync(name, 'wx')); return name; } catch (e) { if (e.code !== 'EEXIST') throw e; }
+  }
+}
+/** What the file looked like when it was checked: a repair in place must only ever touch that same file. */
+function stampOf(file) { const s = fs.statSync(file); return { size: s.size, mtimeMs: s.mtimeMs, ino: s.ino }; }
+const sameStamp = (a, b) => a.size === b.size && a.mtimeMs === b.mtimeMs && a.ino === b.ino;
+function checkUnchanged(report) {
+  if (!report.stamp) return;                              // a job saved by an older version
+  if (!sameStamp(stampOf(report.file), report.stamp)) throw new Error('This file has changed since it was checked, so nothing was written to it. Open it again, then repair it.');
+}
+/** A paused repair may only go on in the unfinished copy it left behind: any other file there is not ours to write to or delete. */
+function checkPausedCopy(part, resume, original) {
+  let now = null; try { now = stampOf(part); } catch (_) { /* gone */ }
+  if (!now || samePath(part, original) || (resume.partStamp ? !sameStamp(now, resume.partStamp) : now.size < resume.outPos)) {
+    throw new Error(`The unfinished copy (${path.basename(part)}) is missing or has changed since the pause, so this repair can’t continue. Nothing was written. Start the repair again.`);
+  }
+}
 function removeQuietly(f) { try { fs.unlinkSync(f); } catch (_) { /* */ } }
 
 /** Bytes of free space a repair needs on the output drive (plus the 256 MB margin driveInfo adds). */
@@ -101,9 +124,10 @@ async function analyze(file, { emit = () => {}, signal, referenceFile, hints, sc
 
   phase('scan', 'Scanning for empty (zero-filled) regions');
   const tScan = Date.now();
+  const stamp = stampOf(file);                            // before the first read: a change during the check counts too
   const scan = await scanZeroGaps(file, { onProgress: (v, info) => emit({ type: 'progress', name: 'scan', value: v, info }), signal, mode: scanMode });
   log(`${scan.mode === 'quick' ? 'Quick' : 'Full'} scan read ${fmtBytes(scan.bytesRead)} of ${fmtBytes(scan.size)} in ${((Date.now() - tScan) / 1000).toFixed(1)} s.`);
-  const report = { file, name: path.basename(file), size: scan.size, sizeText: fmtBytes(scan.size), gaps: scan.gaps, zeroBytes: scan.zeroBytes,
+  const report = { file, stamp, name: path.basename(file), size: scan.size, sizeText: fmtBytes(scan.size), gaps: scan.gaps, zeroBytes: scan.zeroBytes,
     map: scan.map, issues: [], tracks: [], dropped: [], plan: null, canRepair: false, output: defaultOutput(file), scanMode: scan.mode };
   report.drives = driveInfo(file, report.output, scan.size);
   if (scan.gaps.length) {
@@ -393,8 +417,10 @@ function pickParams(p, r) {
 /**
  * Rebuild the file. Every mode except in-place writes to `<name>.partial.<ext>` and renames it to the
  * final name only when everything succeeded; on failure or Cancel the partial file is deleted.
+ * `overwrite`: the user agreed to replace the file at `output`. Otherwise a file that is there by the time the
+ * repair ends is kept, and the copy gets the next free name (the result's `output` says which).
  */
-async function repair(report, { output, mode = 'rebuild', trimToKeyframe = true, keepBroken = false, emit = () => {}, signal, timeBudgetMs, resume, fps } = {}) {
+async function repair(report, { output, overwrite = false, mode = 'rebuild', trimToKeyframe = true, keepBroken = false, emit = () => {}, signal, timeBudgetMs, resume, fps } = {}) {
   const log = msg => emit({ type: 'log', msg });
   const out = output || report.output;
   const t0 = Date.now();
@@ -403,8 +429,7 @@ async function repair(report, { output, mode = 'rebuild', trimToKeyframe = true,
   if (mode === 'inplace') return repairInPlace(report, { trimToKeyframe, keepBroken, emit, signal, t0 });
 
   // never write onto the damaged original (it would be emptied before it is read)
-  const part = partialOf(out);
-  if (samePath(out, report.file) || samePath(part, report.file)) {
+  if (samePath(out, report.file)) {
     throw new Error('The repaired copy can’t be saved over the original damaged file. Choose a different name or folder.');
   }
   // a save folder on an unplugged drive must not end in "can't find this file", which sounds like the original is gone
@@ -416,6 +441,8 @@ async function repair(report, { output, mode = 'rebuild', trimToKeyframe = true,
     throw new Error(`Not enough free space on ${di.output} for the repaired copy (${fmtBytes(di.outputFree || 0)} free, ~${fmtBytes(need + (256 << 20))} needed).` +
       (di.alternatives.length ? ` Try ${di.alternatives[0].root} (${di.alternatives[0].freeText} free).` : ''));
   }
+  const part = resume ? resume.part || partialOf(out) : takeFreeName(partialOf(out));
+  if (resume) checkPausedCopy(part, resume, report.file);
   let res;
   try {
     res = await writeRepair(report, part, { out, trimToKeyframe, keepBroken, emit, signal, timeBudgetMs, resume, t0, log, di, fps });
@@ -424,16 +451,19 @@ async function repair(report, { output, mode = 'rebuild', trimToKeyframe = true,
     if (signal && signal.aborted) throw ff.cancelled();
     throw e;
   }
-  if (res.paused) return { ...res, output: out };          // CLI pause: the partial file is kept for --state resume
-  fs.renameSync(part, out);                                // replaces a file only if the user chose to overwrite it
-  return { ...res, output: out };
+  if (res.paused) { res.state.part = part; res.state.partStamp = stampOf(part); return { ...res, output: out }; }   // CLI pause: the partial file is kept for --state resume
+  const final = overwrite ? out : takeFreeName(out);
+  try { fs.renameSync(part, final); } catch (e) { if (!overwrite) removeQuietly(final); throw e; }   // the empty file that held the name
+  if (final !== out) log(`${path.basename(out)} already exists, so the copy was saved as ${path.basename(final)}.`);
+  return { ...res, output: final };
 }
 
 async function writeRepair(report, part, { out, trimToKeyframe, keepBroken, emit, signal, timeBudgetMs, resume, t0, log, di, fps }) {
   if (report.plan === 'mp4-orphan') {
     emit({ type: 'phase', name: 'repair', label: 'Rebuilding the recording' });
     const a = report._state.orphan;
-    const inter = out + '.vrtmp.mkv';
+    const tmp = fs.mkdtempSync(part + '.vrtmp-');           // a new folder of our own, so no temporary file can hit an existing one
+    const inter = path.join(tmp, 'video.mkv');
     try {
       const w = await mp4.writeRecovered(report.file, inter, a.model, a.walk, { signal,
         onProgress: (v, info) => emit({ type: 'progress', name: 'repair', value: v * 0.7, info: info && `${info.frames} blocks written` }) });
@@ -444,7 +474,7 @@ async function writeRepair(report, part, { out, trimToKeyframe, keepBroken, emit
       const secs = (Date.now() - t0) / 1000;
       log(`Rebuilt ${a.frames} frames${f.decodedAac ? `, AAC audio decoded to 24-bit PCM` : ''} in ${secs.toFixed(1)} s → ${path.basename(out)}.`);
       return { durationMs: w.durationMs, startMs: 0, cues: 0, damage: [], bytes: fs.statSync(part).size, seconds: secs, orphan: true };
-    } finally { removeQuietly(inter); }
+    } finally { try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 }); } catch (_) { /* */ } }
   }
   if (report.plan === 'mp4-noref') {
     emit({ type: 'phase', name: 'repair', label: 'Rebuilding the video' });
@@ -516,11 +546,14 @@ async function repairInPlace(report, { trimToKeyframe, keepBroken, emit, signal,
   const journal = report.file + '.vrundo';
   // a second in-place repair would overwrite the journal and make the original unrecoverable
   if (fs.existsSync(journal)) throw new Error('This file was already repaired in place and its undo journal (.vrundo) is still there. Undo that repair first, or make a new repaired copy.');
+  checkUnchanged(report);
   const common = mkvCommon(report, { trimToKeyframe, keepBroken, signal });
   emit({ type: 'phase', name: 'repair', label: 'Repairing in place' });
   const plan = await mkv.planInPlace(report.file, { ...common, onProgress: (v, info) => emit({ type: 'progress', name: 'repair', value: v * 0.98, info: info && `walking headers · ${fmtTime(info.timeMs)}` }) });
   if (!plan.ok) throw new Error('In-place repair not possible: ' + plan.reason);
   if (signal && signal.aborted) throw ff.cancelled();   // last point where nothing has been written yet
+  checkUnchanged(report);                              // planning reads the whole file, which can take minutes
+  report.patched = true;                               // from here on Undo is what makes this check true again
   const res = await mkv.applyInPlace(report.file, plan, { ...common, journal });
   if (!res.ok) throw new Error('In-place repair not possible: ' + res.reason);
   emit({ type: 'progress', name: 'repair', value: 1, info: `${res.writes} patches` });
@@ -531,12 +564,16 @@ async function repairInPlace(report, { trimToKeyframe, keepBroken, emit, signal,
   return { output: report.file, inPlace: true, journal, durationMs: res.durationMs, startMs: res.startMs, cues: res.cues, damage, bytes: res.newSize, seconds: secs };
 }
 
-/** Reverse an in-place repair using its undo journal. Refuses if the file was changed after the repair. */
-function undo(file) {
+/**
+ * Reverse an in-place repair using its undo journal. Refuses if the file was changed after the repair.
+ * `report`: the check that repair was made from. It is true again afterwards, so the file can be repaired once more.
+ */
+function undo(file, report) {
   const journal = file + '.vrundo';
   if (!fs.existsSync(journal)) throw new Error('No undo journal found for this file');
   mkv.undoInPlace(file, journal);
   fs.renameSync(journal, journal + '.used');
+  if (report && report.patched && samePath(report.file, file)) { report.stamp = stampOf(file); report.patched = false; }
   return { restored: file };
 }
 
@@ -568,8 +605,9 @@ async function verify(file, { emit = () => {}, durationMs, gpu = false, signal, 
     try {
       // one launch per point: CPU decode for error checking + a thumbnail from the same decode
       // ffmpeg's input -ss counts from the file's start time, so the absolute time t is passed relative to `start`
+      // enc_time_base: keep the file's own clock. Counting in whole pictures made a healthy 29.97 recording, whose times are rounded to 1 ms, look faulty
       r = await ff.run(['-v', 'error', ...(gpu ? ['-hwaccel', 'auto'] : []), '-ss', Math.max(0, t - start).toFixed(2), '-i', file,
-        '-t', '6', '-map', '0:v?', '-map', '0:a?', '-f', 'null', '-',
+        '-t', '6', '-map', '0:v?', '-map', '0:a?', ...(hasVideo ? ['-enc_time_base:v', 'demux'] : []), '-f', 'null', '-',
         '-map', '0:v:0?', '-frames:v', '1', '-vf', 'scale=480:-2', '-strict', '-1', '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1'], { timeoutMs: 180000, wantStdout: true, signal });
     } catch (e) {
       if (signal && signal.aborted) throw e;
@@ -577,6 +615,8 @@ async function verify(file, { emit = () => {}, durationMs, gpu = false, signal, 
       return { check: { at: t, label: fmtTime(t * 1000), errors: 1, sample: [e.message] }, thumb: null };
     }
     const errs = r.stderr.split(/\r?\n/).filter(l => l && !/hwaccel|Hardware|d3d11|dxva|Failed setup for format|Error while filtering|Could not find ref with POC|Error constructing the frame RPS|Skipping (RASL|invalid undecodable)|Output file is empty/i.test(l));
+    // one that ends badly without naming a real problem (or with only the harmless messages left out above) crashed, was killed or gave up
+    if (r.code !== 0 && !errs.length) errs.push(`The check stopped unexpectedly at this point (exit code ${r.code})`);
     // a point where not a single picture decodes is a failure, not "no errors"
     if (hasVideo && !(r.stdout && r.stdout.length)) errs.push('No picture could be decoded at this point');
     emit({ type: 'progress', name: 'verify', value: ++done / points.length });

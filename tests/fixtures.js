@@ -110,4 +110,52 @@ function freshCameraCut(name, { noSettingsText } = {}) {
   return { full, cut: f };
 }
 
-module.exports = { build, fresh, buildLong, freshLongCut, buildCamera, freshCameraCut, CAMERA: Object.keys(CAMERA), DIR };
+/** Recordings that come with a short sample clip from the "same camera" (made once, ~20 s). [picture, sound inputs, encoder] */
+const SOUND = hz => ['-f', 'lavfi', '-i', `sine=frequency=${hz}:sample_rate=48000`];
+const WITH_SAMPLE = {
+  'two-mics-16bit': ['testsrc2=size=1280x720:rate=25', [440, 880], ['-c:v', 'libx264', '-preset', 'veryfast', '-g', '25', '-c:a', 'pcm_s16le']],
+  'four-mics-24bit': ['testsrc2=size=1280x720:rate=30000/1001', [300, 440, 650, 880], ['-c:v', 'libx264', '-preset', 'veryfast', '-g', '15', '-bf', '2', '-c:a', 'pcm_s24le']],
+  'one-mic-16bit': ['testsrc2=size=1280x720:rate=25', [440], ['-c:v', 'libx264', '-preset', 'veryfast', '-g', '25', '-c:a', 'pcm_s16le']],
+  'hevc-aac': ['testsrc2=size=1920x1080:rate=30', [440], ['-c:v', 'libx265', '-preset', 'fast', '-x265-params', 'log-level=error', '-tag:v', 'hvc1', '-c:a', 'aac', '-b:a', '192k', '-ac', '2']],
+};
+/** { full, sample, cut }: the whole recording, the sample clip, and a fresh copy of the recording without its index. */
+function freshWithSample(name) {
+  const [picture, mics, enc] = WITH_SAMPLE[name];
+  const d = path.join(DIR, 'with-sample'); fs.mkdirSync(d, { recursive: true });
+  const make = (file, secs) => {
+    const f = path.join(d, file);
+    if (!fs.existsSync(f)) ff(['-f', 'lavfi', '-i', picture, ...mics.flatMap(SOUND), '-map', '0:v', ...mics.flatMap((_, i) => ['-map', `${i + 1}:a`]), '-t', String(secs), ...enc, f]);
+    return f;
+  };
+  const full = make(name + '.mov', 20), sample = make(name + '-sample.mov', 5);
+  const { buf, moov } = indexOf(full);
+  const run = path.join(DIR, 'run', name + '-' + Date.now()); fs.mkdirSync(run, { recursive: true });
+  const cut = path.join(run, 'Camera clip.mov'); fs.writeFileSync(cut, buf.subarray(0, moov.at));
+  return { full, sample, cut };
+}
+/** Where a finished MP4/MOV keeps its index: { buf, moov: { at, size } }. */
+function indexOf(file) {
+  const buf = fs.readFileSync(file); let at = 0;
+  while (at + 8 <= buf.length) {
+    let s = buf.readUInt32BE(at); if (s === 1) s = Number(buf.readBigUInt64BE(at + 8));
+    if (buf.toString('latin1', at + 4, at + 8) === 'moov') return { buf, moov: { at, size: s } };
+    if (s < 8) break; at += s;
+  }
+  throw new Error(file + ' has no index');
+}
+/**
+ * An unfinished MP4 download: the picture's half of the index (it comes first) and 2 MB in the middle never arrived,
+ * the sound's half did. `hole` is the missing stretch of the recording itself.
+ */
+function freshUnfinishedMp4() {
+  const full = path.join(DIR, 'clean.mp4'), { buf, moov } = indexOf(full);
+  const first = buf.indexOf('trak', moov.at), second = buf.indexOf('trak', first + 1) - 4;
+  if (first < 0 || second < first) throw new Error('clean.mp4 does not have two tracks');
+  const hole = { start: 20 * M, end: 22 * M };
+  buf.fill(0, moov.at, second); buf.fill(0, hole.start, hole.end);
+  const d = path.join(DIR, 'run', 'unfinished-' + Date.now()); fs.mkdirSync(d, { recursive: true });
+  const f = path.join(d, 'Unfinished download.mp4'); fs.writeFileSync(f, buf);
+  return { full, file: f, hole };
+}
+
+module.exports = { build, fresh, freshWithSample, freshUnfinishedMp4, buildLong, freshLongCut, buildCamera, freshCameraCut, CAMERA: Object.keys(CAMERA), DIR };

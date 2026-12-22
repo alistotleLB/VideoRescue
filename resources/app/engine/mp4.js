@@ -76,14 +76,14 @@ function parseSampleEntry(buf, stsd) {
       info.bits = buf.readUInt32BE(d + 48); info.lpcmFlags = buf.readUInt32BE(d + 52); info.bytesPerFrame = buf.readUInt32BE(d + 56);
       childStart = d + 64;
     }
-    const findEsds = (s, e2) => {
+    const find = (type, s, e2) => {
       for (const c of boxes(buf, s, e2)) {
-        if (c.type === 'esds') return c;
-        if (c.type === 'wave') { const r = findEsds(c.dataStart, c.end); if (r) return r; }
+        if (c.type === type) return c;
+        if (c.type === 'wave') { const r = find(type, c.dataStart, c.end); if (r) return r; }
       }
       return null;
     };
-    const esds = findEsds(childStart, e.end);
+    const esds = find('esds', childStart, e.end);
     if (esds) info.asc = parseEsds(buf.subarray(esds.dataStart + 4, esds.end));
     if (fourcc === 'mp4a') info.codec = 'aac';
     else if (fourcc === 'ac-3' || fourcc === 'ec-3') info.codec = fourcc === 'ac-3' ? 'ac3' : 'eac3';
@@ -93,7 +93,14 @@ function parseSampleEntry(buf, stsd) {
       info.bigEndian = ['twos', 'in24', 'in32', 'fl32', 'fl64'].includes(fourcc) || (fourcc === 'lpcm' && !!(info.lpcmFlags & 2));
       info.float = fourcc.startsWith('fl') || (fourcc === 'lpcm' && !!(info.lpcmFlags & 1));
       if (fourcc === 'raw ') { info.bits = 8; info.unsigned = true; }
-      if (fourcc === 'ipcm') info.bigEndian = true; // ISO PCM: pcmC box says; big-endian is the common default
+      // these formats are big-endian unless a box says otherwise: 'enda' in MOV, 'pcmC' in MP4 (which also has the sample size)
+      const enda = ['in24', 'in32', 'fl32', 'fl64'].includes(fourcc) && find('enda', childStart, e.end);
+      if (enda && enda.end - enda.dataStart >= 2 && buf.readUInt16BE(enda.dataStart) === 1) info.bigEndian = false;
+      if (fourcc === 'ipcm') {
+        const c = find('pcmC', childStart, e.end), told = c && c.end - c.dataStart >= 6;
+        info.bigEndian = !(told && (buf[c.dataStart + 4] & 1));
+        if (told && [16, 24, 32].includes(buf[c.dataStart + 5])) info.bits = buf[c.dataStart + 5];
+      }
       info.blockAlign = info.bytesPerFrame || (info.channels * info.bits / 8);
     }
   } else info.kind = 'data';
@@ -212,7 +219,73 @@ function learnLayout(ref) {
   }
   const sequences = [...seqs.entries()].sort((a, b) => b[1] - a[1]).map(([k, n]) => ({ tracks: k.split(',').map(Number), n }));
   const firstTrack = all.length ? all[0].track : null;
-  return { stats, sequences, firstTrack };
+  return { stats, sequences, firstTrack, patterns: soundPatterns(ref, all, video) };
+}
+
+/**
+ * Several uncompressed sound tracks (one per microphone) lie back to back between the pictures, with nothing in the
+ * data to tell where one ends. The clip shows how: every stretch between two pictures, with the size of each chunk in it.
+ * `ending` is what follows the clip's last picture: usually more sound than anywhere else.
+ * Null when there is nothing to split (one sound track, or compressed sound, whose chunk sizes can't be known).
+ */
+function soundPatterns(ref, all, video) {
+  const audio = ref.tracks.filter(t => t.kind === 'audio');
+  if (!video || audio.length < 2 || !audio.every(t => t.codec === 'pcm' && t.entry.blockAlign > 0)) return null;
+  const found = new Map(); let cur = [];
+  const total = chunks => chunks.reduce((a, x) => a + x.bytes, 0);
+  for (const c of all) {
+    if (c.track !== video.id) { cur.push({ track: c.track, bytes: c.bytes }); continue; }
+    if (cur.length) {
+      const k = cur.map(x => x.track + ':' + x.bytes).join(',');
+      const p = found.get(k); if (p) p.n++; else found.set(k, { chunks: cur, total: total(cur), n: 1 });
+    }
+    cur = [];
+  }
+  const list = [...found.values()].sort((a, b) => b.n - a.n);
+  const ending = cur.length ? { chunks: cur, total: total(cur), n: 1 } : null;
+  if (!list.length && ending) list.push(ending);            // a clip so short that all its sound follows its only stretch of pictures
+  return list.length ? { list, ending, max: Math.max(...list.map(p => p.total), ending ? ending.total : 0) } : null;
+}
+
+/**
+ * Divides `len` bytes of sound between its tracks. `clock` (track id → seconds so far) is moved on.
+ * A stretch of a size seen in the clip is divided as it was there; when two divisions have the same size, the one that keeps
+ * the tracks in step wins. Any other size is divided in the proportions of the nearest one. `tail`: the recording stopped
+ * inside this stretch, so its chunks keep their sizes and the last ones are cut short or missing.
+ */
+function splitSound(len, patterns, tracks, clock, tail) {
+  const info = id => tracks.find(t => t.id === id);
+  const whole = (id, n) => { const t = info(id); return t.kind === 'audio' ? n - n % t.entry.blockAlign : n; };
+  const secs = (id, n) => { const t = info(id); return t.kind === 'audio' ? n / t.entry.blockAlign / t.entry.sampleRate : 0; };
+  const outOfStep = chunks => {
+    const c = { ...clock }; for (const x of chunks) if (x.track in c) c[x.track] += secs(x.track, x.bytes);
+    const v = Object.values(c); return Math.max(...v) - Math.min(...v);
+  };
+  let chunks = null;
+  if (tail) {
+    const all = patterns.ending ? [...patterns.list, patterns.ending] : patterns.list;
+    const big = all.filter(p => p.total >= len).sort((a, b) => a.total - b.total)[0] || all.reduce((a, b) => (b.total > a.total ? b : a));
+    let rest = len;
+    chunks = big.chunks.map(x => { const n = Math.min(rest, x.bytes); rest -= n; return { track: x.track, bytes: n }; });
+  } else {
+    let best = Infinity;
+    for (const p of patterns.list) if (p.total === len) { const o = outOfStep(p.chunks); if (o < best - 1e-9) { best = o; chunks = p.chunks; } }
+    if (!chunks) {
+      const near = patterns.list.reduce((a, b) => (Math.abs(b.total - len) < Math.abs(a.total - len) ? b : a));
+      const data = near.chunks.reduce((a, x) => a + (info(x.track).kind === 'audio' ? 0 : x.bytes), 0);
+      const sound = near.total - data, room = len - data;
+      if (sound <= 0 || room <= 0) return null;
+      let done = 0, given = 0;
+      chunks = near.chunks.map(x => {
+        if (info(x.track).kind !== 'audio') return x;
+        done += x.bytes; const n = whole(x.track, Math.round(room * done / sound) - given); given += n;
+        return { track: x.track, bytes: n };
+      });
+    }
+  }
+  const out = []; let at = 0;
+  for (const x of chunks) { const n = whole(x.track, x.bytes); if (n > 0) { out.push({ track: x.track, at, size: n }); if (x.track in clock) clock[x.track] += secs(x.track, n); } at += x.bytes; }
+  return out;
 }
 
 // ------------------------------------------------------------------ bitstream helpers
@@ -419,10 +492,18 @@ async function walkMdat(file, start, end, model, { onProgress, signal } = {}) {
     const skipped = [];
     let pos = start, lastReport = 0, lastYield = Date.now();
     const seqs = model.layout.sequences.length ? model.layout.sequences : [{ tracks: others.filter(t => t.kind === 'audio').map(t => t.id), n: 1 }];
+    const patterns = model.layout.patterns, clock = {};
+    if (patterns) for (const t of others) if (t.kind === 'audio') clock[t.id] = 0;
     // non-video chunk(s) between video runs
-    const assignRegion = (a, b) => {
+    const assignRegion = (a, b, tail) => {
       if (b <= a) return;
       const len = b - a;
+      if (patterns) {
+        const parts = splitSound(len, patterns, model.ref.tracks, clock, tail);
+        if (parts) for (const c of parts) chunks[c.track].push({ pos: a + c.at, size: c.size });
+        else skipped.push({ pos: a, size: len, reason: 'unassigned' });
+        return;
+      }
       // choose the interleave sequence whose fixed-size members fit
       for (const s of seqs) {
         let rest = len; const fixed = [];
@@ -436,11 +517,12 @@ async function walkMdat(file, start, end, model, { onProgress, signal } = {}) {
         }
         if (rest < 0) continue;
         const flex = s.tracks.filter(tid => { const t = model.ref.tracks.find(x => x.id === tid); return t.kind === 'audio'; });
-        let p = a;
+        let p = a, given = false;
         for (const tid of s.tracks) {
           const f = fixed.find(x => x[0] === tid);
           if (f) { chunks[tid].push({ pos: p, size: f[1] }); p += f[1]; continue; }
-          if (flex[0] === tid) {
+          if (flex[0] === tid && !given) {       // once: two chunks of one track in a row are one stretch of sound
+            given = true;
             const t = model.ref.tracks.find(x => x.id === tid);
             let size = rest; if (t.codec === 'pcm') size -= size % t.entry.blockAlign;
             if (size > 0) chunks[tid].push({ pos: p, size });
@@ -488,7 +570,7 @@ async function walkMdat(file, start, end, model, { onProgress, signal } = {}) {
           if (videoStartsAt(hr, c, end, vc, maxNal)) { q = c; break; }
         }
       }
-      if (q < 0) { if (end - pos > 1024) skipped.push({ pos, size: end - pos, reason: 'tail' }); assignRegion(pos, Math.min(end, pos + (model.layout.stats[seqs[0].tracks[0]] || {}).max || 0)); break; }
+      if (q < 0) { if (end - pos > 1024) skipped.push({ pos, size: end - pos, reason: 'tail' }); assignRegion(pos, Math.min(end, pos + (patterns ? patterns.max : (model.layout.stats[seqs[0].tracks[0]] || {}).max || 0)), true); break; }
       assignRegion(pos, q);
       pos = q;
       if (onProgress && pos - lastReport > 16 << 20) { lastReport = pos; onProgress((pos - start) / (end - start), { frames: video.length }); }
@@ -639,7 +721,7 @@ async function analyzeOrphan(file, refFile, { onProgress, signal, log = () => {}
 
 /**
  * Turn the intermediate MKV into the final file. AAC can't be copied without per-frame sizes,
- * so it is decoded to 24-bit PCM (bit-exact to what the AAC would play), with the encoder
+ * (in the intermediate's own temporary folder) so it is decoded to 24-bit PCM (bit-exact to what the AAC would play), with the encoder
  * priming removed using the reference clip's edit list. PCM/AC-3 are copied untouched.
  */
 async function finalizeOrphan(ff, interPath, outPath, recTracks, model, { signal } = {}) {
@@ -651,7 +733,7 @@ async function finalizeOrphan(ff, interPath, outPath, recTracks, model, { signal
   for (const t of audio) {
     const src = model.ref.tracks.find(x => x.id === t.srcTrack);
     if (t.codecId === 'A_AAC') {
-      const wav = `${outPath}.vrtmp${ai}.wav`; temps.push(wav);
+      const wav = path.join(path.dirname(interPath), `audio${ai}.wav`); temps.push(wav);
       const prime = Math.round((src.mediaTime || 0) * (src.entry.sampleRate / (src.timescale || src.entry.sampleRate)));
       const r = await ff.run(['-y', '-v', 'error', '-i', interPath, '-map', `0:a:${ai}`, ...(prime > 0 ? ['-af', `atrim=start_sample=${prime},asetpts=N/SR/TB`] : []),
         '-c:a', 'pcm_s24le', '-f', 'wav', wav], { timeoutMs: 6 * 3600e3, signal });
@@ -670,4 +752,4 @@ async function finalizeOrphan(ff, interPath, outPath, recTracks, model, { signal
   } finally { for (const f of temps) { try { fs.unlinkSync(f); } catch (_) { /* */ } } }
 }
 
-module.exports = { makeVideoCodec, readVideoRun, videoStartsAt, finalizeOrphan, readReference, parseMoov, topLevel, analyzeOrphan, writeRecovered, avcConfig, hevcConfig, parseHevcSps };
+module.exports = { makeVideoCodec, readVideoRun, videoStartsAt, finalizeOrphan, soundPatterns, splitSound, readReference, parseMoov, topLevel, analyzeOrphan, writeRecovered, avcConfig, hevcConfig, parseHevcSps };

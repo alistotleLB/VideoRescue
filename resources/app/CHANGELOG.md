@@ -2,6 +2,9 @@
 
 What changed in each version of VideoRescue. The app shows the newest section in “What’s new”.
 
+## 3.4.2 — 2026-12-22
+- General performance and stability improvements.
+
 ## 3.4.1 — 2026-12-07
 - General performance and stability improvements.
 

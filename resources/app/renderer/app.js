@@ -471,8 +471,9 @@ function shortDir(dir) {
   const parts = dir.replace(/[\\/]+$/, '').split(/[\\/]/);
   return parts.length > 3 ? parts[0] + '\\…\\' + parts.slice(-2).join('\\') : parts.join('\\');
 }
-function setOutput(p) {
-  state.output = p;
+/** `replace`: the user agreed in the save window to replace the file that has this name. */
+function setOutput(p, replace = false) {
+  state.output = p; state.overwrite = replace;
   const el = $('outPath');
   if (!p) { el.textContent = '—'; return; }
   const i = Math.max(p.lastIndexOf('\\'), p.lastIndexOf('/'));
@@ -616,7 +617,7 @@ async function runRepair() {
   setPhase('repair');
   let res;
   try {
-    res = await vr.repair(state.output, $('optTrim').checked, mode(), $('optKeep').checked, $('speedRow').classList.contains('hidden') ? undefined : +$('optFps').value);
+    res = await vr.repair(state.output, $('optTrim').checked, mode(), $('optKeep').checked, $('speedRow').classList.contains('hidden') ? undefined : +$('optFps').value, !!state.overwrite);
     finishPhase('repair');
   } catch (e) {
     const cancelled = isCancel(e);
@@ -636,6 +637,7 @@ async function runRepair() {
     return;
   }
   state.repairedInPlace = !!res.inPlace;
+  if (!res.inPlace && res.output !== state.output) setOutput(res.output);   // the name was taken meanwhile: the copy has the next free one
   state.lastOutput = res.output;
   // the repaired file exists from here on, whatever the check says
   const extraTimes = (res.damage || []).filter(d => d.resumeMs != null && d.bytes > 65536).map(d => d.resumeMs / 1000 + 0.5);
@@ -808,7 +810,7 @@ $('changeOut').onclick = async () => {
   for (;;) {
     const p = await vr.pickOutput(state.output, state.file);
     if (!p) return;
-    if (!p.sameAsSource) { setOutput(p); updateDriveTip(); return; }
+    if (!p.sameAsSource) { setOutput(p.path, p.replace); updateDriveTip(); return; }
     if (!(await ask({ title: 'That is the damaged original', text: 'The repaired copy can’t replace the file it is made from. Choose a different name or folder.', ok: 'Choose again', cancel: 'Cancel' }))) return;
   }
 };

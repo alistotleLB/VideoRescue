@@ -136,11 +136,22 @@ function call(cmd, payload) {
   return new Promise((resolve, reject) => { pending.set(id, { resolve, reject }); worker.postMessage({ id, cmd, ...payload }); });
 }
 
-/* Quiet test runs (VR_AUTOTEST, the screenshot hook below): the window is real, at its real size, but see-through,
-   click-through, unfocusable and shown without focus, and no notification pops up, so nothing jumps in front of Ali's work. */
+/* Quiet test runs (VR_AUTOTEST, the screenshot hook below): the window is real, at its real size, and opens behind every other
+   window without taking focus; no notification pops up, so nothing jumps in front of Ali's work. It starts see-through and
+   click-through until the script named in VR_SEND_TO_BACK has put it at the back (without that script it stays that way). */
 const DEV_COPY = !app.isPackaged || fs.existsSync(path.join(path.dirname(process.execPath), 'tests', 'ui.js'));   // installers never ship tests/
 const QUIET = DEV_COPY && !!process.env.VR_AUTOTEST;
-if (QUIET) app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion'); /* keeps a window behind others drawing */
+if (QUIET) { app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion'); app.commandLine.appendSwitch('disable-renderer-backgrounding'); } /* keeps a window behind others drawing */
+function showBehind() {
+  win.setIgnoreMouseEvents(true); win.showInactive();
+  const script = process.env.VR_SEND_TO_BACK, h = win.getNativeWindowHandle();
+  if (!script) return;
+  const hwnd = String(h.length >= 8 ? h.readBigUInt64LE(0) : h.readUInt32LE(0));
+  execFile('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-Hwnd', hwnd], { windowsHide: true }, (err, out) => {
+    if (err || !/True/.test(out) || !win || win.isDestroyed()) return;
+    win.setIgnoreMouseEvents(false); win.setOpacity(1);
+  });
+}
 /* Light or dark follows Windows. VR_THEME is a test-only override (quiet test runs) so screenshots don't depend on this PC's setting. */
 const titleBarColors = () => (nativeTheme.shouldUseDarkColors ? { color: '#0d1014', symbolColor: '#c9d1d9', height: 40 } : { color: '#f3f5f7', symbolColor: '#16202a', height: 40 });
 function createWindow() {
@@ -150,18 +161,18 @@ function createWindow() {
   win = new BrowserWindow({
     width: +process.env.VR_WIN_W || b.width || 1280, height: +process.env.VR_WIN_H || b.height || 860, x: b.x, y: b.y, minWidth: 980, minHeight: 600,
     backgroundColor: titleBarColors().color, title: 'VideoRescue',
-    ...(QUIET ? { show: false, focusable: false, opacity: 0 } : {}),
+    ...(QUIET ? { show: false, opacity: 0, focusable: !!process.env.VR_SEND_TO_BACK } : {}),
     titleBarStyle: 'hidden', titleBarOverlay: titleBarColors(),
     icon: path.join(__dirname, 'renderer', 'icon.png'),
-    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true },
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, ...(QUIET ? { backgroundThrottling: false } : {}) },
   });
   win.removeMenu();
   // the window only ever shows the app's own page: no navigating away, no new windows (they would get window.vr)
   win.webContents.on('will-navigate', e => e.preventDefault());
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
-  if (QUIET) { win.setIgnoreMouseEvents(true); win.showInactive(); }
-  if (b.maximized) win.maximize();
+  if (QUIET) showBehind();
+  else if (b.maximized) win.maximize();
   const remember = () => { if (!win || win.isMinimized()) return; settings.bounds = { ...(win.isMaximized() ? settings.bounds || {} : win.getBounds()), maximized: win.isMaximized() }; saveSettings(); };
   win.on('resized', remember); win.on('moved', remember); win.on('maximize', remember); win.on('unmaximize', remember);
   win.webContents.on('did-finish-load', () => { if (pendingOpen) { win.webContents.send('open-file', pendingOpen); pendingOpen = null; } });
@@ -209,7 +220,8 @@ ipcMain.handle('pick-output', async (_e, suggested, source) => {
   let out = r.filePath;
   if (path.extname(out).toLowerCase() !== ext) out += ext;     // the result's container decides the extension
   // never over the damaged original: the page says so in its own dialog and asks again
-  return samePath(out, source) ? { sameAsSource: true } : out;
+  // Windows asked before replacing a file, but only about the name typed there, not one that got its ending here
+  return samePath(out, source) ? { sameAsSource: true } : { path: out, replace: out === r.filePath && fs.existsSync(out) };
 });
 ipcMain.handle('engine', async (_e, cmd, payload) => {
   payload = payload || {};

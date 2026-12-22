@@ -463,6 +463,208 @@ for (const name of ['h264-pcm-1080p50', 'h264-pcm-720p50-grain', 'h264-pcm-720p2
   test(`N11: the same without the encoder's settings text in the stream (${name})`, () => samePictures(name, { noSettingsText: true }));
 }
 
+// ---------------------------------------------------------------- G: gaps found by the test review of 2026-12-22
+const run = (exe, args) => require('child_process').execFileSync(exe, ['-v', 'error', ...args], { maxBuffer: 1 << 29 });
+const streamsOf = f => run('ffprobe', ['-show_entries', 'stream=codec_type', '-of', 'csv=p=0', f]).toString().trim().split(/\r?\n/);
+const soundOf = (f, i, fmt) => run('ffmpeg', ['-i', f, '-map', `0:a:${i}`, '-f', fmt, '-']);
+const picturesOf = f => run('ffmpeg', ['-i', f, '-map', '0:v', '-f', 'framemd5', '-']).toString().split(/\r?\n/).filter(l => l && l[0] !== '#').map(l => l.split(',').pop().trim());
+
+for (const [name, mics, bytes] of [['two-mics-16bit', 2, 2], ['four-mics-24bit', 4, 3], ['one-mic-16bit', 1, 2]]) {
+  test(`G1: every microphone track comes back as its own track, with its own sound (${name})`, async () => {
+    const { full, sample, cut } = fx.freshWithSample(name);
+    const rep = await R.analyze(cut, { referenceFile: sample });
+    assert(rep.plan === 'mp4-orphan', 'plan ' + rep.plan);
+    const res = await R.repair(rep, {});
+    const got = streamsOf(res.output);
+    assert(got.filter(s => s === 'audio').length === mics, 'tracks in the copy: ' + got.join(', '));
+    const a = picturesOf(full), b = picturesOf(res.output);
+    assert(a.length === b.length && a.every((h, i) => h === b[i]), `${b.length} of ${a.length} pictures, or some differ`);
+    for (let i = 0; i < mics; i++) {
+      const want = soundOf(full, i, bytes === 3 ? 's24le' : 's16le'), have = soundOf(res.output, i, bytes === 3 ? 's24le' : 's16le');
+      // after the last picture nothing says where one track ends: the final 0.05 s may be off, nothing before it
+      const end = 0.05 * 48000 * bytes;
+      assert(Math.abs(want.length - have.length) < end, `track ${i + 1}: ${have.length} of ${want.length} bytes`);
+      assert(want.subarray(0, want.length - end).equals(have.subarray(0, want.length - end)), `track ${i + 1} is not the original sound`);
+    }
+    assert((await R.verify(res.output, {})).ok, 'verify not ok');
+  });
+}
+test('G1: the byte order and size of uncompressed sound are read from the sample clip', async () => {
+  const mp4 = require(path.join(APP, 'engine', 'mp4'));
+  const d = path.join(fx.DIR, 'run', 'pcm-kinds-' + Date.now()); fs.mkdirSync(d, { recursive: true });
+  for (const [codec, ext, bits, bigEndian] of [['pcm_s16le', 'mov', 16, false], ['pcm_s16be', 'mov', 16, true], ['pcm_s24le', 'mov', 24, false], ['pcm_s24be', 'mov', 24, true],
+    ['pcm_s32le', 'mov', 32, false], ['pcm_s16le', 'mp4', 16, false], ['pcm_s16be', 'mp4', 16, true], ['pcm_s24le', 'mp4', 24, false], ['pcm_s24be', 'mp4', 24, true]]) {
+    const f = path.join(d, codec + '.' + ext);
+    run('ffmpeg', ['-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000', '-t', '0.2', '-ac', '2', '-c:a', codec, f]);
+    const e = mp4.readReference(f).tracks[0].entry;
+    assert(e.codec === 'pcm' && e.bits === bits && !!e.bigEndian === bigEndian && e.blockAlign === bits / 4, `${codec} in ${ext}: ${JSON.stringify({ ...e, raw: undefined })}`);
+  }
+});
+test('G1: a stretch of sound of a size the sample clip never had is still divided between the right tracks', async () => {
+  const { splitSound } = require(path.join(APP, 'engine', 'mp4'));
+  const track = (id, blockAlign) => ({ id, kind: 'audio', codec: 'pcm', entry: { blockAlign, sampleRate: 48000 } });
+  const pattern = (...chunks) => ({ chunks: chunks.map(([t, bytes]) => ({ track: t, bytes })), total: chunks.reduce((a, c) => a + c[1], 0), n: 1 });
+  const show = parts => parts && parts.map(c => `${c.track}@${c.at}+${c.size}`).join(' ');
+  // a mono and a stereo track; the clip only had 1601 samples per picture, the recording also has 1602 (as at 29.97 fps)
+  const tracks = [track(2, 2), track(3, 4)];
+  const got = show(splitSound(1602 * 6, { list: [pattern([2, 1601 * 2], [3, 1601 * 4])], ending: null }, tracks, { 2: 0, 3: 0 }, false));
+  assert(got === '2@0+3204 3@3204+6408', 'divided as ' + got);
+  // a clip with a single stretch of pictures: what follows it is the only example there is
+  const { soundPatterns } = require(path.join(APP, 'engine', 'mp4'));
+  const short = soundPatterns({ tracks }, [{ track: 1, bytes: 9000 }, { track: 2, bytes: 3200 }, { track: 3, bytes: 6400 }], { id: 1 });
+  assert(short && show(splitSound(9600, short, tracks, { 2: 0, 3: 0 }, false)) === '2@0+3200 3@3200+6400', 'a very short clip is not used');
+  // two divisions of the same size: the one that keeps the tracks in step is right
+  const list = [pattern([2, 4000], [3, 4000]), pattern([2, 2000], [3, 6000])];
+  assert(show(splitSound(8000, { list, ending: null }, tracks, { 2: 1, 3: 1 - 500 / 48000 }, false)) === '2@0+2000 3@2000+6000', 'the tracks drift apart');
+});
+test('G2: an Undo that was interrupted at any point can be done again', async () => {
+  for (const stopAt of [1, 2, 3, 5, 'truncate']) {
+    const f = fx.fresh('holes'); const before = md5(f);
+    await R.repair(await R.analyze(f, {}), { mode: 'inplace' });
+    const real = { writeSync: fs.writeSync, ftruncateSync: fs.ftruncateSync }; let n = 0;
+    const fail = () => { const e = new Error('EIO: i/o error, write'); e.code = 'EIO'; throw e; };
+    fs.writeSync = (...a) => (++n === stopAt ? fail() : real.writeSync.apply(fs, a));
+    fs.ftruncateSync = (...a) => (stopAt === 'truncate' ? fail() : real.ftruncateSync.apply(fs, a));
+    let failed = false; try { R.undo(f); } catch (e) { failed = /EIO/.test(e.message); } finally { Object.assign(fs, real); }
+    assert(failed || stopAt === 1, `the write error at ${stopAt} was not reported`);     // 1 = the note in the undo file, which may fail
+    if (failed) { assert(exists(f + '.vrundo'), 'the undo file is gone'); R.undo(f); }
+    assert(md5(f) === before, `stopped at ${stopAt}: the original did not come back`);
+  }
+});
+test('G2: after an interrupted Undo, another file of the same size is refused and not touched', async () => {
+  const f = fx.fresh('holes');
+  await R.repair(await R.analyze(f, {}), { mode: 'inplace' });
+  const real = fs.writeSync; let n = 0;
+  fs.writeSync = (...a) => { if (++n === 3) throw new Error('EIO: i/o error, write'); return real.apply(fs, a); };
+  try { R.undo(f); } catch (e) { assert(/EIO/.test(e.message), e.message); } finally { fs.writeSync = real; }
+  assert(n >= 3, 'the Undo was not interrupted');
+  fs.writeFileSync(f, Buffer.alloc(fs.statSync(f).size, 'another recording ')); const other = md5(f);
+  await rejects((async () => R.undo(f))(), /changed after the in-place repair/, 'Undo on another file');
+  assert(md5(f) === other, 'the other file was touched');
+});
+test('G3: files with the names once used for temporary picture and sound are kept', async () => {
+  const { sample, cut } = fx.freshWithSample('hevc-aac'); const rep = await R.analyze(cut, { referenceFile: sample });
+  const mine = ['.vrtmp.mkv', '.vrtmp0.wav'].map(x => R.partialOf(rep.output) + x); for (const m of mine) fs.writeFileSync(m, 'my own file');
+  const res = await R.repair(rep, {});
+  assert(mine.every(m => exists(m) && fs.readFileSync(m, 'utf8') === 'my own file'), 'a file was overwritten or deleted');
+  assert((await R.verify(res.output, {})).ok && leftovers(path.dirname(cut)).length === 2, 'files left: ' + leftovers(path.dirname(cut)));
+});
+test('G3: a paused repair never continues in a file that is not its unfinished copy', async () => {
+  const f = fx.fresh('holes'); const rep = await R.analyze(f, {});
+  const res = await R.repair(rep, { timeBudgetMs: 1 }); assert(res.paused, 'not paused');
+  const state = () => JSON.parse(JSON.stringify(res.state));
+  fs.writeFileSync(state().part, 'my own file');
+  await rejects(R.repair(rep, { resume: state() }), /has changed since the pause/, 'continuing');
+  assert(fs.readFileSync(state().part, 'utf8') === 'my own file', 'the file was overwritten or deleted');
+  const before = md5(f);                                              // a job saved by an older version, pointing at the original
+  await rejects(R.repair(rep, { resume: { ...state(), part: f, partStamp: undefined } }), /has changed since the pause/, 'continuing in the original');
+  assert(exists(f) && md5(f) === before, 'the original was touched');
+});
+test('G3: a repair never writes over a file that has the temporary name', async () => {
+  const f = fx.fresh('holes'); const rep = await R.analyze(f, {});
+  const mine = R.partialOf(rep.output); fs.writeFileSync(mine, 'my own file');
+  const res = await R.repair(rep, {});
+  assert(fs.readFileSync(mine, 'utf8') === 'my own file', 'the file was overwritten');
+  assert(res.output === rep.output && (await R.verify(res.output, {})).ok, 'the repair did not work');
+  assert(leftovers(path.dirname(f)).length === 1, 'files left: ' + leftovers(path.dirname(f)));
+  const ac = new AbortController(); ac.abort();
+  await rejects(R.repair(rep, { signal: ac.signal }), /cancel/i, 'cancelled repair');
+  assert(fs.readFileSync(mine, 'utf8') === 'my own file', 'Cancel deleted the file');
+});
+test('G3: a file that took the output name after the check is kept, unless the user chose to replace it', async () => {
+  const f = fx.fresh('holes'); const rep = await R.analyze(f, {});
+  fs.writeFileSync(rep.output, 'arrived later');
+  const res = await R.repair(rep, {});
+  assert(fs.readFileSync(rep.output, 'utf8') === 'arrived later', 'the file was overwritten');
+  assert(path.basename(res.output) === 'holes.repaired (2).mkv' && (await R.verify(res.output, {})).ok, 'saved as ' + res.output);
+  const res2 = await R.repair(rep, { output: rep.output, overwrite: true });
+  assert(res2.output === rep.output && (await R.verify(rep.output, {})).ok, 'a confirmed replacement was not made');
+  assert(!leftovers(path.dirname(f)).length, 'files left: ' + leftovers(path.dirname(f)));
+});
+test('G3: a paused command-line repair continues in its own unfinished copy', async () => {
+  const f = fx.fresh('holes'); const rep = await R.analyze(f, {});
+  const mine = R.partialOf(rep.output); fs.writeFileSync(mine, 'my own file');
+  let res = await R.repair(rep, { timeBudgetMs: 1 }), rounds = 0;
+  while (res.paused && rounds++ < 500) res = await R.repair(rep, { timeBudgetMs: 5, resume: JSON.parse(JSON.stringify(res.state)) });
+  assert(rounds > 0 && !res.paused, `paused ${rounds} times`);
+  assert(fs.readFileSync(mine, 'utf8') === 'my own file', 'the file was overwritten');
+  assert((await R.verify(res.output, {})).ok, 'verify not ok');
+});
+test('G4: in-place repair refuses a file that was replaced or changed after the check', async () => {
+  const f = fx.fresh('holes'); const rep = await R.analyze(f, {});
+  fs.copyFileSync(fx.fresh('hdrlost'), f); const before = md5(f);
+  await rejects(R.repair(rep, { mode: 'inplace' }), /changed since it was checked/, 'in-place on another file');
+  assert(md5(f) === before && !exists(f + '.vrundo'), 'the replacement was touched');
+  // same size, other bytes: only the date tells
+  const g = fx.fresh('holes'); const rep2 = await R.analyze(g, {});
+  const fd = fs.openSync(g, 'r+'); fs.writeSync(fd, Buffer.from('x'), 0, 1, 5 << 20); fs.closeSync(fd); const before2 = md5(g);
+  await rejects(R.repair(rep2, { mode: 'inplace' }), /changed since it was checked/, 'in-place on a changed file');
+  assert(md5(g) === before2, 'the changed file was touched');
+  // another file with the same size and date
+  const h = fx.fresh('holes'), when = new Date('2026-01-02T03:04:05Z'); fs.utimesSync(h, when, when); const rep3 = await R.analyze(h, {});
+  const other = h + '.new'; fs.writeFileSync(other, Buffer.alloc(fs.statSync(h).size, 7)); fs.utimesSync(other, when, when); fs.renameSync(other, h); const before3 = md5(h);
+  await rejects(R.repair(rep3, { mode: 'inplace' }), /changed since it was checked/, 'in-place on another file with the same size and date');
+  assert(md5(h) === before3, 'the other file was touched');
+});
+test('G4: in-place repair refuses a file that changes while the repair is being planned', async () => {
+  const f = fx.fresh('holes'); const rep = await R.analyze(f, {});
+  const other = fx.fresh('hdrlost'), before = md5(other), real = MKV.planInPlace;
+  MKV.planInPlace = async (...a) => { const p = await real(...a); fs.copyFileSync(other, f); return p; };
+  try { await rejects(R.repair(rep, { mode: 'inplace' }), /changed since it was checked/, 'in-place'); } finally { MKV.planInPlace = real; }
+  assert(md5(f) === before, 'the replacement was touched');
+});
+test('G4: repair in place, undo, and repair in place again works without a new check, as the page does it', async () => {
+  const { makeDispatcher } = require(path.join(APP, 'engine', 'dispatch'));
+  const f = fx.fresh('holes'); const before = md5(f); const sent = [];
+  const handle = makeDispatcher(R, m => m.type !== 'event' && sent.push(m)); let id = 0;
+  for (const m of [{ cmd: 'analyze', file: f }, { cmd: 'repair', mode: 'inplace' }, { cmd: 'undo', file: f }, { cmd: 'repair', mode: 'inplace' }, { cmd: 'undo', file: f }]) await handle({ id: ++id, ...m });
+  assert(sent.length === 5 && sent.every(m => m.type === 'result'), 'answers: ' + JSON.stringify(sent.filter(m => m.type === 'error')));
+  assert(md5(f) === before, 'the original did not come back');
+});
+test('G5: a checker that crashes is never reported as a clean video', async () => {
+  const f = fx.fresh('healthy');
+  // an access violation, a plain failure, killed from outside, a failure that only left a message we normally skip
+  for (const [code, stderr] of [[3221225477, ''], [1, ''], [null, ''], [1, 'Error while filtering: Invalid data']]) {
+    const v = await withFakeRun(async (real, args, opts) => { const r = await real(args, opts); return args.includes('mjpeg') ? { ...r, code, stderr } : r; }, () => R.verify(f, {}));
+    assert(!v.ok && v.checks.every(c => c.errors > 0), `exit code ${code}: reported as clean`);
+  }
+});
+test('G6: an unfinished MP4 download keeps picture and sound in step on both sides of a hole', async () => {
+  const { full, file } = fx.freshUnfinishedMp4();
+  const rep = await R.analyze(file, {});
+  assert(rep.plan === 'mp4-noref' && rep.canRepair && !rep.noSample && rep.tracks.some(t => t.kind === 'audio' && t.codec === 'AAC'), `plan ${rep.plan}, tracks ${rep.tracks.map(t => t.codec)}`);
+  const res = await R.repair(rep, {});
+  const packets = (f, sel) => run('ffprobe', ['-select_streams', sel, '-show_packets', '-show_data_hash', 'md5', '-show_entries', 'packet=pts_time,data_hash', '-of', 'csv=p=0', f]).toString().trim().split(/\r?\n/).map(l => l.split(',')).map(([t, h]) => ({ t: +t, h }));
+  const shift = {};
+  for (const [sel, least] of [['v', 0.93], ['a', 0.95]]) {
+    const a = packets(full, sel), b = packets(res.output, sel);
+    const at = new Map(a.map(p => [p.t.toFixed(3), p.h]));
+    // the copy may start a moment later as a whole; every packet must be the original one from that very moment
+    const offsets = a.slice(0, 5).map(p => b[0].t - p.t);
+    const found = offsets.map(d => ({ d, off: b.filter(p => ![0, 0.001, -0.001].some(e => at.get((p.t - d + e).toFixed(3)) === p.h)) })).sort((x, y) => x.off.length - y.off.length)[0];
+    // (a picture right at the edge of the hole may be one place off: the pictures it is counted against are gone)
+    const times = b.map(p => p.t).sort((x, y) => x - y); let gap = 1; times.forEach((t, i) => { if (i && t - times[i - 1] > times[gap] - times[gap - 1]) gap = i; });
+    const stray = found.off.filter(p => p.t < times[gap - 1] - 0.5 || p.t > times[gap] + 0.5);
+    assert(!stray.length && found.off.length <= 2 && b.length >= least * a.length, `${sel}: ${found.off.length} of ${b.length} not at their original time, first at ${found.off.length && found.off[0].t} s (the original has ${a.length})`);
+    assert(b.some(p => p.t < 30) && b.some(p => p.t > 60), sel + ': one side of the hole is missing');
+    shift[sel] = found.d;
+  }
+  assert(Math.abs(shift.v - shift.a) < 0.03, `sound and picture are ${(shift.a - shift.v).toFixed(3)} s apart`);
+  assert((await R.verify(res.output, {})).ok, 'verify not ok');
+});
+test('G7: a phone recording (HEVC with AAC sound) is rebuilt exactly with a sample clip', async () => {
+  const { full, sample, cut } = fx.freshWithSample('hevc-aac');
+  const rep = await R.analyze(cut, { referenceFile: sample });
+  assert(rep.plan === 'mp4-orphan' && rep.sampleErrors === 0, `plan ${rep.plan}, ${rep.sampleErrors} errors in the sample`);
+  const res = await R.repair(rep, {});
+  const a = picturesOf(full), b = picturesOf(res.output), same = a.filter((h, i) => h === b[i]).length;
+  assert(a.length === b.length && same === a.length, `${same} of ${a.length} pictures identical (repaired has ${b.length})`);
+  const want = soundOf(full, 0, 's16le'), have = soundOf(res.output, 0, 's16le'), n = Math.min(want.length, have.length) >> 1;
+  assert(Math.abs(want.length - have.length) < 0.05 * 48000 * 4, `sound: ${have.length} of ${want.length} bytes`);
+  let worst = 0; for (let i = 0; i < n; i++) worst = Math.max(worst, Math.abs(want.readInt16LE(i * 2) - have.readInt16LE(i * 2)));
+  assert(worst <= 2, 'the sound differs from the original by up to ' + worst);
+});
+
 // ---------------------------------------------------------------- runner
 (async () => {
   const filter = process.argv[2];

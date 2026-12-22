@@ -35,10 +35,11 @@ const reviver = (k, v) => (v && v.type === 'Buffer' && Array.isArray(v.data) ? B
   if (!job || !job.done) {
     const budget = opt('--budget') ? Math.max(5, +opt('--budget') * 1000 - (Date.now() - t0)) : undefined;
     const tr = Date.now();
-    const res = await repair(report, { output: opt('--out') || (job && job.output), mode: opt('--mode') || 'rebuild', fps: opt('--fps') ? +opt('--fps') : undefined, keepBroken: args.includes('--keep-broken'), emit, timeBudgetMs: budget, resume: job && job.resume && job.resume.state });
+    const overwrite = !!opt('--out') || !!(job && job.overwrite);      // a name the user typed may be replaced; a suggested one never
+    const res = await repair(report, { output: opt('--out') || (job && job.output), overwrite, mode: opt('--mode') || 'rebuild', fps: opt('--fps') ? +opt('--fps') : undefined, keepBroken: args.includes('--keep-broken'), emit, timeBudgetMs: budget, resume: job && job.resume && job.resume.state });
     console.log(`TIMING repair ${((Date.now() - tr) / 1000).toFixed(1)} s`);
     if (res.paused) {
-      fs.writeFileSync(stateFile, JSON.stringify({ report, output: res.output, resume: { state: res.state, progress: res.progress } }));
+      fs.writeFileSync(stateFile, JSON.stringify({ report, output: res.output, overwrite, resume: { state: res.state, progress: res.progress } }));
       console.log(`PAUSED at ${(res.progress * 100).toFixed(1)}% — run again with the same --state to continue.`);
       return;
     }

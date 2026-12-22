@@ -29,7 +29,7 @@ function makeDispatcher(api, send) {
         result = publicReport(report);
       } else if (cmd === 'repair') {
         if (!current) throw new Error('Analyze a file first');
-        const r = await api.repair(current, { output: data.output, mode: data.mode || 'rebuild', trimToKeyframe: data.trim !== false, keepBroken: !!data.keepBroken, fps: +data.fps || undefined, emit, signal });
+        const r = await api.repair(current, { output: data.output, overwrite: !!data.overwrite, mode: data.mode || 'rebuild', trimToKeyframe: data.trim !== false, keepBroken: !!data.keepBroken, fps: +data.fps || undefined, emit, signal });
         r.keepBroken = !!data.keepBroken;
         current.lastRepair = r;
         result = { keepBroken: r.keepBroken, output: r.output, inPlace: !!r.inPlace, journal: r.journal, seconds: r.seconds, clusters: r.clusters, durationMs: r.durationMs,
@@ -38,7 +38,7 @@ function makeDispatcher(api, send) {
         result = await api.verify(data.output, { emit, gpu: !!data.gpu, signal, extraTimes: data.extraTimes || [],
           durationMs: current && current.lastRepair && current.lastRepair.durationMs });
       } else if (cmd === 'undo') {
-        result = api.undo(data.file);
+        result = api.undo(data.file, current);
         emit({ type: 'log', msg: 'In-place repair undone — the original bytes were restored from the journal.' });
       } else if (cmd === 'drives') {
         result = api.driveInfo(data.file, data.output, data.size);

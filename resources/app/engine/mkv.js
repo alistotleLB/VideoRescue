@@ -710,10 +710,15 @@ function undoInPlace(path, journal) {
     if (fs.fstatSync(fd).size === size && recs.every(([at, b]) => same(at, b))) return;
     if (v2) {
       const newSize = j.readDoubleBE(16), want = j.subarray(24, 40);
-      const changed = fs.fstatSync(fd).size !== newSize || (!want.equals(Buffer.alloc(16)) && !patchedHash(fd, recs).equals(want));
+      const changed = fs.fstatSync(fd).size !== newSize || (!want.equals(Buffer.alloc(16)) && !patchedHash(fd, recs).equals(want) && !untouchedHash(fd, recs, size).equals(want));
       if (changed) throw new Error('The file was changed after the in-place repair, so Undo would damage it. The file was not changed.');
     }
+    // From the first write until the last the patched spots match neither the original nor the repaired version. Swap their
+    // fingerprint for one of the rest of the file first, so an Undo that is interrupted here can be done again, on this file only.
+    // If the journal can't be written (a read-only copy of it), putting the file back still matters more.
+    if (v2) try { const jfd = fs.openSync(journal, 'r+'); try { fs.writeSync(jfd, untouchedHash(fd, recs, size), 0, 16, 24); fs.fsyncSync(jfd); } finally { fs.closeSync(jfd); } } catch (_) { /* */ }
     for (const [at, b] of recs) if (b.length) writeFully(fd, b, at);
+    fs.fsyncSync(fd);
     fs.ftruncateSync(fd, size); fs.fsyncSync(fd);
   } finally { fs.closeSync(fd); }
 }
@@ -725,6 +730,17 @@ function patchedHash(fd, writes) {
   const h = crypto.createHash('md5');
   const ranges = writes.map(([at, b]) => [at, b.length]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
   for (const [at, len] of ranges) { const b = Buffer.alloc(len); const n = fs.readSync(fd, b, 0, len, at); h.update(b.subarray(0, n)); }
+  return h.digest();
+}
+
+/** md5 of samples spread over the file, outside the patched ranges: the same before, during and after a repair or its Undo. */
+function untouchedHash(fd, recs, size) {
+  const h = crypto.createHash('md5').update(String(size)); const W = 4096, N = 256, b = Buffer.alloc(W);
+  for (let i = 0; i < N; i++) {
+    const at = Math.max(0, Math.floor((size - W) * i / (N - 1)));
+    if (recs.some(([a, r]) => r.length && a < at + W && a + r.length > at)) continue;
+    const n = fs.readSync(fd, b, 0, W, at); h.update(b.subarray(0, n));
+  }
   return h.digest();
 }
 

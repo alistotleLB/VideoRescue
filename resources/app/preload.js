@@ -6,7 +6,7 @@ contextBridge.exposeInMainWorld('vr', {
   pickReference: () => ipcRenderer.invoke('pick-reference'),
   pickOutput: (suggested, source) => ipcRenderer.invoke('pick-output', suggested, source),
   analyze: (file, reference, noSample) => ipcRenderer.invoke('engine', 'analyze', { file, reference, noSample: !!noSample }),
-  repair: (output, trim, mode, keepBroken, fps) => ipcRenderer.invoke('engine', 'repair', { output, trim, mode, keepBroken, fps }),
+  repair: (output, trim, mode, keepBroken, fps, overwrite) => ipcRenderer.invoke('engine', 'repair', { output, trim, mode, keepBroken, fps, overwrite }),
   verify: (output, gpu, extraTimes) => ipcRenderer.invoke('engine', 'verify', { output, gpu, extraTimes }),
   undo: file => ipcRenderer.invoke('engine', 'undo', { file }),
   drives: (file, output, size) => ipcRenderer.invoke('engine', 'drives', { file, output, size }),

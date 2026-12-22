@@ -14,7 +14,7 @@ For people who want to build VideoRescue themselves or change its code. To just 
 npm install          # Electron, the builder, and the app's one runtime package (electron-updater)
 npm start            # run the app from source
 npm run dist         # build release/VideoRescue-Setup.exe, release/VideoRescue-Portable.exe and release/win-unpacked
-npm test             # 36 engine tests, then the interface checks on the freshly built app
+npm test             # the engine tests, then the interface checks on the freshly built app
 ```
 
 - The app's code is in `resources/app` (plain JavaScript, no bundler). Its `package.json` holds the one version number.
@@ -24,7 +24,7 @@ npm test             # 36 engine tests, then the interface checks on the freshly
 
 ### How the interface checks run
 
-The interface checks start the real app, but nothing appears on screen: with `VR_AUTOTEST` set, a development copy makes its window see-through, click-through and unfocusable, shows it without focus, and sends no notification. A copy counts as a development copy only when it runs from source or has `tests/ui.js` next to its exe; the test run puts that marker into `release/win-unpacked` and removes it at the end, so an installed app can never be switched into this mode. The run ends by confirming that no test window ever came to the front. Each check uses a throw-away profile, so your own settings and right-click menu are untouched.
+The interface checks start the real app, but it never gets in the way: with `VR_AUTOTEST` set, a development copy opens its window behind all other windows without taking focus, and sends no notification. (Putting it at the back needs `send-to-back.ps1` in `~/.claude/bin`; without that script the window stays see-through and click-through instead.) A copy counts as a development copy only when it runs from source or has `tests/ui.js` next to its exe; the test run puts that marker into `release/win-unpacked` and removes it at the end, so an installed app can never be switched into this mode. The run ends by confirming that no test window ever came to the front. Each check uses a throw-away profile, so your own settings and right-click menu are untouched.
 
 ## The installer
 

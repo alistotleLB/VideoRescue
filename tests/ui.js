@@ -1,5 +1,5 @@
 'use strict';
-/* UI checks against the real app, run quietly: the window is see-through, click-through and
+/* UI checks against the real app, run quietly: the window is real and visible, but opens behind all other windows and
    never takes focus (main.js QUIET), and it is driven through Chrome's debugging port. Each check starts its own copy of the
    app with a throw-away profile, so your settings, right-click menu and clipboard are never touched.
 
@@ -25,6 +25,8 @@ const VERSION = require(path.join(ROOT, 'resources', 'app', 'package.json')).ver
 const arg = n => { const i = process.argv.indexOf('--' + n); return i > 0 ? process.argv[i + 1] : null; };
 const ONLY = arg('only');
 const SHOTS = path.resolve(arg('shots') || path.join(fx.DIR, 'ui-shots'));
+/* Puts a window at the back without giving it focus. On a PC without this script the test windows stay see-through instead. */
+const TO_BACK = path.join(os.homedir(), '.claude', 'bin', 'send-to-back.ps1');
 const PROFILES = path.join(fx.DIR, 'ui-profiles', String(Date.now()));
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const freePort = () => new Promise(r => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
@@ -39,7 +41,7 @@ async function launch(o = {}) {
   const port = await freePort();
   const args = [`--user-data-dir=${ud}`, `--remote-debugging-port=${port}`];
   if (o.scale) args.push(`--force-device-scale-factor=${o.scale}`);
-  const env = { ...process.env, VR_AUTOTEST: '1', VR_HOLD: '1', VR_THEME: o.theme || 'dark', VR_WIN_W: String(o.w || 1280), VR_WIN_H: String(o.h || 860), ...(o.env || {}) };
+  const env = { ...process.env, VR_AUTOTEST: '1', VR_HOLD: '1', VR_THEME: o.theme || 'dark', VR_WIN_W: String(o.w || 1280), VR_WIN_H: String(o.h || 860), ...(fs.existsSync(TO_BACK) ? { VR_SEND_TO_BACK: TO_BACK } : {}), ...(o.env || {}) };
   const proc = spawn(o.exe || EXE, args, { env, stdio: 'ignore', windowsHide: true });
   pids.push(proc.pid);
   let ws;
@@ -299,6 +301,22 @@ check('remembers-and-guards', async t => {
   await a.ev(`document.getElementById('settingsBtn').click()`); await sleep(100);
   await a.ev(`document.getElementById('setNotify').click()`); await sleep(300);
   t.ok(!(await a.ev(`document.getElementById('setContext').disabled`)) && !/available on Windows/.test(await a.text()), 'changing one setting does not grey out the right-click switch');
+});
+
+check('output-name-taken', async t => {
+  const a = await launch(); t.app = a;
+  await a.open(fx.fresh('holes', null, 'Harbour interview - camera A.mkv'));
+  const taken = await a.ev('state.output'); fs.writeFileSync(taken, 'arrived while the video was open');
+  await a.repair();
+  t.ok(fs.readFileSync(taken, 'utf8') === 'arrived while the video was open', 'the file that took the name is kept');
+  const made = await a.ev('state.lastOutput');
+  t.ok(/\.repaired \(2\)\.mkv$/.test(made) && fs.existsSync(made) && made === await a.ev('state.output'), 'the copy has the next free name: ' + made);
+  t.ok((await a.ev(`document.getElementById('resultSub').textContent`)).includes(path.basename(made)), 'the result shows the name it really has');
+  await a.shot('42-output-name-taken');
+  // a name the user agreed to replace in the save window is replaced
+  await a.ev(`document.getElementById('againBtn').click(); setOutput(${JSON.stringify(taken)}, true)`);
+  await a.repair();
+  t.ok(await a.ev('state.lastOutput') === taken && fs.statSync(taken).size > 1 << 20, 'a replacement the user agreed to is made');
 });
 
 check('save-folder-missing', async t => {
